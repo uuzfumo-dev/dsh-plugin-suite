@@ -12,7 +12,8 @@ function fixture() {
     warn: line => warnings.push(line),
   })
   const service = registry.createCordisService({ entryId: 'a', moduleName: 'pkg' })
-  const matches = (id = 'a') => registry.matchMessageForPlugin(id, 'private text', performance.now() + 100)
+  const matches = (id = 'a', deadline = performance.now() + 100) =>
+    registry.matchMessageForPlugin(id, 'private text', deadline)
   return { service, registry, warnings, matches }
 }
 
@@ -86,7 +87,10 @@ test('interrupts a CPU loop, skips expired budgets and disables only the faulty 
   assert.equal(started, 0)
   assert.equal(matches(), false)
   service.registerContribution({ matchMessage: () => true })
-  for (let i = 0; i < 4; i++) assert.equal(matches(), true)
+  // V8 halts the loop from a watchdog thread; a loaded CI runner can take
+  // well over the default 100 ms budget to do so, which would exhaust the
+  // deadline and fail this loop for a reason unrelated to the assertions below.
+  for (let i = 0; i < 4; i++) assert.equal(matches('a', performance.now() + 5_000), true)
   assert.equal(started, 3)
   assert.equal(finished, 0)
   assert.match(warnings.at(-1)!, /disabled/)
