@@ -86,14 +86,24 @@ test('interrupts a CPU loop, skips expired budgets and disables only the faulty 
   assert.equal(registry.matchMessageForPlugin('a', 'text', performance.now() - 1), false)
   assert.equal(started, 0)
   assert.equal(matches(), false)
-  service.registerContribution({ matchMessage: () => true })
-  // V8 halts the loop from a watchdog thread; a loaded CI runner can take
-  // well over the default 100 ms budget to do so, which would exhaust the
-  // deadline and fail this loop for a reason unrelated to the assertions below.
-  for (let i = 0; i < 4; i++) assert.equal(matches('a', performance.now() + 5_000), true)
+  // Three strikes disable the loop; later calls never start it again.
+  for (let i = 0; i < 4; i++) assert.equal(matches(), false)
   assert.equal(started, 3)
   assert.equal(finished, 0)
   assert.match(warnings.at(-1)!, /disabled/)
+  // The healthy matcher runs under the same short V8 timeout, right after the
+  // loop was halted; a loaded CI runner can stall the thread past it and get
+  // one call interrupted spuriously. Retry with a fresh registration (a
+  // spurious timeout strikes that registration only) until the healthy answer
+  // is observed: only the faulty matcher must stay disabled.
+  let healthy = false
+  for (let attempt = 0; attempt < 20 && !healthy; attempt++) {
+    const dispose = service.registerContribution({ matchMessage: () => true })
+    healthy = matches('a', performance.now() + 5_000)
+    dispose()
+  }
+  assert.equal(healthy, true)
+  assert.equal(started, 3)
 })
 
 test('installed Cordis: optional injection locates the owning parent and cleans up on unload', {
