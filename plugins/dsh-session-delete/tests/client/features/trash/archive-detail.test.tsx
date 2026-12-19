@@ -1,0 +1,255 @@
+/**
+ * 归档详情投影（`archive-detail.tsx`）：信息表**恰五行**（项目 / 日志末条 / 会话 id / 大小 / 状态），
+ * 无「回收站目录」「原本归档」；标题与大小与**选中行**配对（不重算）。
+ * 子会话列表走共享视图：父视图里孩子都可点开（未归档孩子由只读根校验），孩子视图里不再开下一层。
+ */
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { ArchiveDetail, type ArchiveDetailProps } from '../../../../src/client/features/trash/archive-detail.js'
+import { zhTranslate } from '../../../../src/client/lib/copy.js'
+import { fileSizeText } from '../../../../src/client/lib/format.js'
+import type { ArchiveDetailLike } from '../../../../src/client/api/remote.js'
+import type { ArchiveDetailSubject } from '../../../../src/client/features/detail/use-archive-detail-reader.js'
+import type { ArchiveRowWire } from '../../../../src/shared/wire.js'
+import type { DetailState } from '../../../../src/client/features/detail/use-detail-reader.js'
+import type { DetailFrame, DetailPager } from '../../../../src/client/features/detail/use-detail-frame.js'
+import type { DetailOutline } from '../../../../src/client/features/detail/use-detail-outline.js'
+
+const row = (over: Partial<ArchiveRowWire> = {}): ArchiveRowWire => ({
+  sessionId: 'session-a',
+  projectDir: '--p--',
+  title: '日志标题',
+  updatedAt: 5,
+  updatedAtSource: 'prompt',
+  subagent: false,
+  ...over,
+})
+
+const childSubject = (over: Partial<ArchiveDetailSubject> = {}): ArchiveDetailSubject => ({
+  sessionId: 'kid-a',
+  projectDir: '--p--',
+  title: '孩子甲',
+  label: '甲',
+  ...over,
+})
+
+const detailOf = (over: Partial<ArchiveDetailLike> = {}): ArchiveDetailLike => ({
+  sessionId: 'session-a',
+  archived: true,
+  cwd: 'C:/p',
+  createdAt: 1,
+  lastActivity: 2,
+  logTitle: '日志标题',
+  models: [],
+  turnCount: 0,
+  userMessageCount: 0,
+  assistantMessageCount: 0,
+  toolCallCount: 0,
+  injectedCount: 0,
+  blocks: [],
+  olderCursor: null,
+  ...over,
+})
+
+/** 投影测试不碰提问目录（目录只在栏外壳里渲染）：给一份空目录，只为满足帧的形状。 */
+const EMPTY_OUTLINE: DetailOutline = {
+  prompts: [],
+  loadedIds: new Set(),
+  hasOutline: false,
+  disabled: false,
+  handle: { activeId: null, busyId: null, notice: null, jump: () => {} },
+}
+
+const pagerOf = (over: Partial<DetailPager> = {}): DetailPager => ({
+  loadingOlder: false,
+  olderFailure: null,
+  onLoadOlder: vi.fn(),
+  ...over,
+})
+
+function frameOf(
+  state: DetailState<ArchiveDetailSubject, ArchiveDetailLike>,
+  pager: DetailPager = pagerOf(),
+): DetailFrame<ArchiveDetailSubject, ArchiveDetailLike> {
+  return { state, pager, outline: EMPTY_OUTLINE }
+}
+
+function openInfo(): HTMLElement {
+  fireEvent.click(screen.getByRole('button', { name: zhTranslate('detail.info') }))
+  return screen.getByRole('dialog', { name: zhTranslate('detail.info') })
+}
+
+function detailElement(
+  state: DetailState<ArchiveDetailSubject, ArchiveDetailLike>,
+  over: Partial<ArchiveDetailProps> = {},
+) {
+  const props: ArchiveDetailProps = {
+    frame: frameOf(state),
+    busy: false,
+    wide: true,
+    detailNav: {},
+    onRetry: vi.fn(),
+    onBack: vi.fn(),
+    t: zhTranslate,
+    ...over,
+  }
+  return <ArchiveDetail {...props} />
+}
+
+describe('归档详情投影（ArchiveDetail）', () => {
+  it('会话信息弹层里信息表恰五行：项目/日志末条/会话 id/大小/状态（已归档）；正文首屏不铺表', () => {
+    render(
+      detailElement({
+        kind: 'ready',
+        subject: row({ sizeBytes: 2048 }),
+        detail: detailOf(),
+      }),
+    )
+    // 完整属性表默认收在「会话信息」弹层里；标题下只留项目 / 模型与入口。
+    expect(document.querySelectorAll('dt')).toHaveLength(0)
+    expect(screen.queryByRole('button', { name: /^子会话/ })).toBeNull()
+    const dialog = openInfo()
+    const labels = [...dialog.querySelectorAll('dt')].map((dt) => dt.textContent)
+    expect(labels).toEqual(['项目', '日志末条', '会话 id', '大小', '状态'])
+    expect(within(dialog).getByText('已归档')).toBeInTheDocument()
+    expect(within(dialog).queryByText('回收站目录')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('原本归档')).not.toBeInTheDocument()
+    // 标题与大小与选中行配对：显示名 = 行的 label/title，大小 = 行的 sizeBytes（详情不重算）。
+    expect(screen.getAllByText('日志标题').length).toBeGreaterThanOrEqual(1)
+    expect(within(dialog).getByText(fileSizeText(2048))).toBeInTheDocument()
+  })
+
+  it('sizeText 缺席 ⇒ 大小显式「—」、计量行不摆大小（详情不重算、不拿 0 冒充）', () => {
+    render(
+      detailElement({
+        kind: 'ready',
+        subject: row(), // 无 sizeBytes
+        detail: detailOf(),
+      }),
+    )
+    const dialog = openInfo()
+    // 信息表的「大小」行显式「—」；计量行没有「大小」那一格（没有可信读数就不摆）。
+    expect(within(dialog).getByText('—')).toBeInTheDocument()
+    expect(within(dialog).getAllByText('大小')).toHaveLength(1)
+  })
+
+  it('sizeText 由行给 ⇒ 只有信息表那一行显示，计量行不重复', () => {
+    render(
+      detailElement({
+        kind: 'ready',
+        subject: row({ sizeBytes: 2048 }),
+        detail: detailOf(),
+      }),
+    )
+    const dialog = openInfo()
+    expect(within(dialog).getAllByText('大小')).toHaveLength(1)
+    expect(within(dialog).getAllByText(fileSizeText(2048))).toHaveLength(1)
+  })
+
+  it('标题排：行 label 最优先，其次详情自己的 label（独立子会话没有父行兜底）', () => {
+    render(
+      detailElement({
+        kind: 'ready',
+        subject: row({ label: '行 label', title: '清单标题' }),
+        detail: detailOf({ label: '详情 label', logTitle: '日志标题' }),
+      }),
+    )
+    expect(screen.getByText('行 label')).toBeInTheDocument()
+    expect(screen.queryByText('详情 label')).not.toBeInTheDocument()
+  })
+
+  it('标题排：行没有 label 时用详情自己的 label，先于清单标题与日志标题', () => {
+    render(
+      detailElement({
+        kind: 'ready',
+        subject: row({ title: '清单标题' }),
+        detail: detailOf({ label: '详情 label', logTitle: '日志标题' }),
+      }),
+    )
+    expect(screen.getByText('详情 label')).toBeInTheDocument()
+    expect(screen.queryByText('清单标题')).not.toBeInTheDocument()
+  })
+
+  it('归档子会话列表按总数和合计显示，列出的孩子都可以只读查看', () => {
+    const onOpenChild = vi.fn()
+    const childA = {
+      sessionId: 'kid-a',
+      archived: false,
+      projectDir: '--p--',
+      title: '孩子甲',
+      label: '甲',
+      updatedAt: 3,
+      updatedAtSource: 'prompt' as const,
+      sizeBytes: 10,
+    }
+    const childB = {
+      sessionId: 'kid-b',
+      archived: false,
+      projectDir: '--p--',
+      title: '孩子乙',
+      sizeBytes: 20,
+    }
+    render(
+      detailElement(
+        {
+          kind: 'ready',
+          subject: row(),
+          detail: detailOf({ subagents: [childA, childB], subagentsTotal: 4, subagentsSizeBytes: 1024 }),
+        },
+        { detailNav: { onOpenChild } },
+      ),
+    )
+
+    expect(screen.queryByRole('dialog', { name: '子会话' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^子会话\s*4$/ }))
+    const sheet = within(screen.getByRole('dialog', { name: '子会话' }))
+    expect(sheet.getByText('子会话随归档父会话只读查看；它们不会随之归档或取消归档。')).toBeInTheDocument()
+    expect(sheet.getByText('仅列出前 2 条，共 4 条')).toBeInTheDocument()
+    expect(sheet.getByText(`合计 ${fileSizeText(1024)}`)).toBeInTheDocument()
+    expect(sheet.getByRole('button', { name: /孩子乙/ })).toBeEnabled()
+    fireEvent.click(sheet.getByRole('button', { name: /^甲/ }))
+    expect(screen.queryByRole('dialog', { name: '子会话' })).toBeNull()
+    expect(onOpenChild).toHaveBeenCalledWith('kid-a')
+  })
+
+  it('孩子视图：状态行说「随归档父会话查看」，孩子段不再交出下一层入口', () => {
+    const onBack = vi.fn()
+    const grandchild = { sessionId: 'grand-1', archived: false, projectDir: '--p--', title: '孙辈' }
+    render(
+      detailElement(
+        {
+          kind: 'ready',
+          subject: childSubject(),
+          detail: detailOf({ sessionId: 'kid-a', archived: false, subagents: [grandchild] }),
+        },
+        {
+          detailNav: { parentContext: { title: '父会话', onBack } },
+        },
+      ),
+    )
+    expect(screen.queryByRole('button', { name: /^子会话/ })).toBeNull()
+    const dialog = openInfo()
+    expect(within(dialog).getByText('随归档父会话查看')).toBeInTheDocument()
+    expect(within(dialog).queryByText('已归档')).not.toBeInTheDocument()
+  })
+
+  it('孩子视图：状态行认这一读的归档态——已归档孩子照实说「已归档」', () => {
+    // 清单不可见（重读失败 / 语料缺席）时已归档孩子也会进孩子视图：状态行认 `ArchiveDetailWire.archived`
+    // 这一格，不认 `parentContext` 在场与否，也不认主体上的旧快照（导航道会串，这一读的归档态不会）。
+    render(
+      detailElement(
+        {
+          kind: 'ready',
+          subject: childSubject(),
+          detail: detailOf({ sessionId: 'kid-a', archived: true }),
+        },
+        {
+          detailNav: { parentContext: { title: '父会话', onBack: vi.fn() } },
+        },
+      ),
+    )
+    const dialog = openInfo()
+    expect(within(dialog).getByText('已归档')).toBeInTheDocument()
+    expect(within(dialog).queryByText('随归档父会话查看')).not.toBeInTheDocument()
+  })
+})

@@ -1,0 +1,60 @@
+{
+  "name": "dsh-tool-manager",
+  "version": "0.2.0",
+  "license": "MIT",
+  "description": "Manage plugin Agent tools on demand with per-session hiding, @ plugin mention pre-activation, optional collaborative custom-reference sync, and Agent search/enable meta-tools for DeepSeek Harness",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.2",
+    "node": ">=22.14"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./protocol": { "types": "./protocol.d.ts" },
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "protocol.d.ts",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-input-trigger",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.28.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "~5.9.3"
+  }
+}

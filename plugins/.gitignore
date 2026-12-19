@@ -1,0 +1,13 @@
+/upstream_src/
+/*.zip
+/*.tgz
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+.DS_Store

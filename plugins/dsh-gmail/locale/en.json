@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Gmail (Multi-Account)",
+    "description": "Connect multiple Gmail accounts via Gmail API v1 (OAuth 2.0) with a right-sidebar mail client, click-to-quote chips for messages/threads/attachments, clickable sent-bubble jump-back, and 22 session-permission-aware Agent tools."
+  }
+}

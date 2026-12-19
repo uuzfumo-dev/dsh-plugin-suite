@@ -1,0 +1,38 @@
+# Dependencies and generated output. Some plugins ship their source in lib/.
+/artifacts/
+node_modules/
+dist/
+coverage/
+.cache/
+*.tsbuildinfo
+*.tgz
+*.log
+*.tmp
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+.npmrc
+*.pem
+*.key
+credentials.json
+client_secret*.json
+token.json
+tokens.json
+
+# Local databases and session exports
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+session-*.jsonl
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-gmail
+      name: dsh-gmail
+      config: {}

@@ -1,0 +1,257 @@
+/**
+ * 回收站详情里**会话正文**的排版（2026-10-15 真机反馈后新增）。
+ *
+ * 为什么单独一个文件而不并进 `ui.css`：`ui.css` 是"照官方 primitives 逐字抄来的那一份表"，
+ * 那条 fidelity 核对（来源表与允许的差异见 `ui.css` 文件头）要的是它与官方明文**逐属性零差异**，只许文件头点名的几类例外
+ * （类名前缀、`@keyframes` 改名，外加它点名的自造与已声明的差别）；条数不钉在这里，钉了就会漂成假基线。这一份抄的是
+ * **另一个来源**（宿主 markdown 那一张表），混进去就把那份核对弄脏了。
+ *
+ * **来源（逐字抄，只改选择器、下面点名的四处，以及 token 引用走 `--sd-*` 别名层）**：
+ * `app.asar` 里 `@deepseek-ai/dsh-client-ui-primitives/lib/markdown/MarkdownText.module.css`
+ * （`.markdown` 那一支；`.compact` 一支我们不用）+ `lib/markdown/CodeBlock.module.css` 的 `pre`。
+ * 字体简写 `--dsw-font-markdown-*` 与内容字号 `--dsh-content-font-*` 保留（代码块缺少宿主字体时回退到等宽字）：它们是宿主会话区
+ * 自己吃的那组，宿主调内容字号时这里跟着一起动。配色/几何的 `--dsw-alias-*` / `--dsw-radius-*`
+ * 走 `ui.css` 头注那层 `--sd-*` 别名（私有 token 带公开兜底）；逐属性复核时按别名还原成它引用的
+ * `--dsw-*` 再比，不把别名层算成抄本差异。
+ *
+ * 四处**有意**的差异：①②③ 是因为我们的 DOM 长不出宿主那个节点，④ 是我们没有 banner 行、复制改浮在卡角：
+ * ① 宿主给表包一层 `.tableScroll`（div）再横向滚动；react-markdown 不产这层 ⇒ 滚动挂在 `table`
+ *    自己身上（`display:block` + 匿名表盒）。这条得真机量过才算成立。
+ * ② 宿主的代码卡有 banner 行（语言名 + 复制），四个圆角被拆成"上圆角在 banner、下圆角在 pre"；
+ *    我们没有 banner ⇒ 圆角整块给 `pre`。
+ * ③ 宿主的链接可点（点开外链/文件），我们不碰宿主导航，链接渲成不可点的文本 ⇒ 保留链接色与字重，
+ *    **去掉** hover 的下划线（那是"点我"的邀请）。
+ * ④ 围栏块外多一层 `.sd-code-copy` 定位框（`features/detail/code-block.tsx`）：复制按钮绝对定位在卡角，
+ *    `pre` 的上下留白挪给外层；宿主把那颗复制放在 banner 行里（见 ②）。
+ *
+ * 抄过来但用不上的选择器已删：`.fileLink` / `.fileMention` / `.linkIcon` / `.image` / `.imageAlt`
+ * （图片渲成本地化占位，见 `copy.ts` 的 `detail.image` / `detail.image.alt`）/ `.katex-display` /
+ * `:global(.md-code-block)` / `.shiki`（高亮由宿主的 highlighter 提供，我们没有）。
+ */
+.sd-md {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-markdown-base);
+  color: var(--dsw-alias-label-primary);
+}
+
+.sd-md strong {
+  font-weight: 600;
+}
+
+.sd-md h1 {
+  font: var(--dsw-font-markdown-h1);
+  margin: 32px 0 16px;
+}
+
+.sd-md h2 {
+  font: var(--dsw-font-markdown-h2);
+  margin: 32px 0 16px;
+}
+
+.sd-md h3 {
+  font: var(--dsw-font-markdown-h3);
+  margin: 32px 0 16px;
+}
+
+.sd-md h4 {
+  font: var(--dsw-font-markdown-h4);
+  margin: 16px 0;
+}
+
+.sd-md :where(h5, h6) {
+  font: var(--dsw-font-markdown-base-strong);
+  margin: 16px 0;
+}
+
+.sd-md :where(h1, h2, h3, h4, h5, h6) strong {
+  font-weight: inherit;
+}
+
+.sd-md p {
+  margin: 16px 0;
+}
+
+/* Tighten h4–h6 against a following list (design: 8px gap). */
+.sd-md :where(h4, h5, h6) + :where(ul, ol) {
+  margin-top: 8px;
+}
+
+.sd-md :where(h4, h5, h6):has(+ :where(ul, ol)) {
+  margin-bottom: 8px;
+}
+
+/* 见文件头差异③：颜色与字重照抄，hover 的 dotted 下划线不抄——这里没有可点的东西。 */
+.sd-md-link {
+  color: var(--sd-link);
+  font-weight: 500;
+}
+
+.sd-md :where(ul, ol) {
+  margin: 16px 0;
+  padding-left: 18px;
+}
+
+.sd-md li:not(:first-child) {
+  margin-top: 6px;
+}
+
+.sd-md li > :where(ul, ol) {
+  margin-top: 4px;
+}
+
+.sd-md li::marker {
+  line-height: 24px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
+.sd-md :where(ul, ol) ol {
+  list-style-position: inside;
+  padding-left: 0;
+}
+
+.sd-md :where(ul, ol) ol li p {
+  display: inline;
+}
+
+.sd-md li > p {
+  margin: 8px 0;
+}
+
+.sd-md li > *:first-child {
+  margin-top: 0;
+}
+
+.sd-md li > *:last-child {
+  margin-bottom: 0;
+}
+
+.sd-md hr {
+  display: block;
+  border: none;
+  height: 0.5px;
+  margin: 32px 0;
+  background: var(--dsw-alias-border-l2);
+}
+
+.sd-md blockquote {
+  border-left: 2px solid var(--sd-label-caption);
+  margin: 16px 0 0;
+  padding-left: 14px;
+}
+
+/* 代码卡：宿主的卡片由 `.block`（底色+圆角）与其内 `pre`（字号+内边距）两层拼成。
+   我们只有 `pre` 这一层，所以两层的声明合成在这里——见文件头差异②。 */
+.sd-md pre {
+  font: var(--dsw-font-markdown-code-block, 13px / 1.6 var(--ds-font-family-code, monospace));
+  margin: 16px 0;
+  padding: 16px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--sd-markdown-code-block);
+  border-radius: var(--sd-radius-lg);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.sd-md pre code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+
+/* 围栏块外面多了一层复制按钮的定位框（`features/detail/code-block.tsx`）：上下留白从 `pre`
+   挪给外层，按钮才贴在代码卡角上、不落进外边距。 */
+.sd-md .sd-code-copy {
+  margin: 16px 0;
+}
+
+.sd-md .sd-code-copy pre {
+  margin: 0;
+}
+
+.sd-md .sd-code-copy > .sd-copy {
+  background: var(--sd-markdown-code-block);
+}
+
+.sd-md :not(pre) > code {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  font: var(--dsw-font-markdown-code);
+  font-family: var(--ds-font-family-code);
+  font-size: 0.875em !important;
+  background-color: var(--sd-markdown-inline-code);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--sd-radius-sm);
+  padding: 0 5px;
+}
+
+.sd-md :where(h1, h2, h3, h4, h5, h6) code {
+  font: inherit;
+  font-family: var(--ds-font-family-code);
+}
+
+.sd-md input[type="checkbox"] {
+  margin: 0 8px 0 0;
+  accent-color: var(--dsw-alias-label-secondary);
+}
+
+/* 见文件头差异①：宿主是 `.tableScroll > table`，我们没有那层 div。 */
+.sd-md table {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border-collapse: collapse;
+  width: max-content;
+}
+
+.sd-md th {
+  text-align: start;
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--sd-border-l3);
+  border-top: none;
+  font: var(--dsw-font-markdown-table-head);
+  max-width: min(30vw, 320px);
+  min-width: 100px;
+}
+
+.sd-md td {
+  padding: 10px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  font: var(--dsw-font-markdown-table);
+  max-width: min(30vw, 320px);
+  min-width: 100px;
+}
+
+.sd-md th:first-child,
+.sd-md td:first-child {
+  padding-left: 0;
+}
+
+.sd-md td:last-child {
+  padding-right: 0;
+}
+
+.sd-md table code {
+  font-size: 11px;
+}
+
+.sd-md > *:first-child,
+.sd-md p:first-child {
+  margin-top: 0 !important;
+}
+
+.sd-md > *:last-child,
+.sd-md p:last-child {
+  margin-bottom: 0 !important;
+}
+
+/* 图片在回收站里读不到（路径属于会话当时的 cwd），渲成一句说明，字色用宿主的 tertiary。 */
+.sd-md-image {
+  color: var(--sd-label-tertiary);
+  font-style: italic;
+}

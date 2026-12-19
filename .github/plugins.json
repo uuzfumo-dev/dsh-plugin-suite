@@ -1,0 +1,13 @@
+{
+  "release": [
+    "dsh-bdpan",
+    "dsh-deepseek-ocr",
+    "dsh-experiment-workbench",
+    "dsh-gmail",
+    "dsh-pdf-snip",
+    "dsh-plugin-version-tracker",
+    "dsh-self-maintained-plugins",
+    "dsh-streaming-latex",
+    "dsh-tool-manager"
+  ]
+}

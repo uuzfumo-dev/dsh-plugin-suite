@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-bdpan
+      name: dsh-bdpan
+      config: {}

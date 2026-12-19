@@ -1,0 +1,64 @@
+# 依赖与构建产物
+node_modules/
+# 只忽略**根层**构建输出：不带斜杠的 `lib/` 会把 `scripts/lib/` 一起吞掉，
+# 让门脚本的共享实现静默不入库（`pnpm gates` 在干净 clone 上直接红）。
+/lib/
+*.tsbuildinfo
+
+# 日志
+logs
+*.log
+*.pid
+*.seed
+
+# 覆盖率
+coverage
+*.lcov
+.nyc_output
+
+# 打包产物
+*.tgz
+dist/
+
+# Playwright 产物（e2e 运行副产品）
+test-results/
+playwright-report/
+blob-report/
+
+# 缓存与编辑器
+.cache
+.npm
+.eslintcache
+.node_repl_history
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+.pnpm-store
+
+# dotenv
+.env
+.env.*
+!.env.example
+
+# 迭代过程文档（任务简报 / 报告 / 审查草稿 / 采样脚本）不入库——留在本机
+.superpowers/
+.tmp/
+
+# agent 的临时工作区（批量改写脚本、改动对照、动手前的文件备份）不入库
+.task-scratch/
+.seed-scratch/
+.worktrees/
+.agents/
+
+# Qoder 的本地产物整棵不入库（含生成的 repowiki 知识快照）：工具产物、不是事实源，且只能在
+# Qoder 里整棵重生成；入库会让一份落后的“现状”跟着每次 clone 走（AGENTS.md 的「已知环境坑」）。
+.qoder/
+
+# 本地调试临时文件（probe 页面等）——只忽略仓库根层：
+# 无斜杠的 `tmp-*` 会递归匹配任意深度，把 tests/ 下任何 tmp-*.ts 静默漏掉入库。
+/tmp-*
+
+# 视觉工具产物（截图 / 裁剪 / OCR / 预览等 QA 中间件）——本机调试证据，不入库
+.dsh-vision-toolkit/

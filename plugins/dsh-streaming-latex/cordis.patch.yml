@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-streaming-latex
+      name: dsh-streaming-latex
+      config: {}

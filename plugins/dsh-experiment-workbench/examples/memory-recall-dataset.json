@@ -1,0 +1,14 @@
+{
+  "name": "delayed-recall-512-v1",
+  "horizon": 512,
+  "eval_samples": 1000,
+  "description": "Local zero-GPU deterministic dataset fixture for DSH Experiment Workbench Path A verification.",
+  "canonicalRecall": {
+    "16:11": 70,
+    "32:11": 74,
+    "16:22": 75,
+    "32:22": 74,
+    "16:33": 71,
+    "32:33": 74
+  }
+}

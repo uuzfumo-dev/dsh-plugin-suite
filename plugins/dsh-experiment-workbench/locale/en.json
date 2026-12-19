@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Experiment Workbench",
+    "description": "Put experimental design decisions before execution: structured review cards, field-level questioning & blockers, version diffs, researcher-gated batch execution with effective config verification, provenance-linked reports, archiving, branching, and offline ZIP export."
+  }
+}

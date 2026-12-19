@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-tool-manager
+      name: dsh-tool-manager
+      config: {}

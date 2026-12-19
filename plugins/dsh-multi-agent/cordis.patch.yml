@@ -1,0 +1,8 @@
+# Registers the host and client plugin without adding an extra agent preset.
+# External models (Antigravity / Codex) run directly in Standard or other native modes;
+# delegated external subagents use DSH's lightweight built-in `chat` preset (no DSH local tools).
+# Extends the workspace directory picker with SSH directories.
+# The profile's default preset and default model remain unchanged.
+- insert:
+    - id: dsh-multi-agent
+      name: 'dsh-multi-agent'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepSeek OCR 文档识别",
+    "description": "新增 ocr 工具，复用 DSH 已配置的 DeepSeek 凭据，通过 DeepSeek 官方 OCR API 识别 PDF、Word、PowerPoint 和图片，按页返回文字。缺少凭据、密钥被拒、文件问题、服务限额和暂时性故障分别使用稳定的 OCR_* 错误码，便于区分与定位。"
+  }
+}

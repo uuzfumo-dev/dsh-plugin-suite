@@ -1,0 +1,189 @@
+/**
+ * 浏览器半的**第二个 adapter**：一份实现 `SessionDeleteRemote` 的内存假件。
+ *
+ * 生产 adapter 是 `src/client/api/remote.ts` 的同源 fetch；这里补齐测试那一个。用例与假件说**同一种语言**：
+ * 每个方法直接交 `RemoteOutcome`（成功 {@link remoteOk} / 失败 {@link remoteFail}），与生产通道同一条
+ * 契约——没有「裸值 + 抛出」的第二套口径，也没有假件自己的抬升 / 归一层（通道不抛，失败是数据）。
+ * 用例只翻自己关心的那一格，不再各自拿对象字面量凑依赖、也不再用 `as never` 跨过 interface——
+ * 打洞意味着这个 interface 没被验证。
+ */
+import { vi } from 'vitest'
+import {
+  type ArchiveDetailLike,
+  type FilterPreviewInput,
+  type OneShotDeps,
+  type RemoteOutcome,
+  type SearchPageLike,
+  type SessionDeleteRemote,
+  type TrashDetailLike,
+} from '../../../src/client/api/remote.js'
+import type {
+  ApplyOutcome,
+  FilterPreviewWire,
+  OrphanReportWire,
+  RemoteFailure,
+  WriteProgressWire,
+} from '../../../src/shared/wire.js'
+import type { ApplyAction } from '../../../src/shared/routes.js'
+import { outcomes } from './outcomes.js'
+import type { Mocked } from '../../support/mocked.js'
+
+/** 成功支：操作本来该给的值 → 通道的落地面。 */
+export function remoteOk<T>(value: T): RemoteOutcome<T> {
+  return { ok: true, value }
+}
+
+/** 失败支：一条生产 `RemoteFailure` → 通道的落地面。通道不抛，失败是数据——假件既不把它
+ *  改写成异常，也不替调用方归一 `code` / `message`（那是 Node 半 `toRemoteFailure` 的活）。 */
+export function remoteFail(failure: RemoteFailure): RemoteOutcome<never> {
+  return { ok: false, failure }
+}
+
+/** 唯一的假件类型：每个方法一枚可断言的 `vi.fn`，交回 `Promise<RemoteOutcome<T>>`（与生产同形）。 */
+export type FakeRemote = Mocked<SessionDeleteRemote>
+
+export const EMPTY_ORPHANS: OrphanReportWire = {
+  roots: [],
+  totalSessions: 0,
+  totalBytes: 0,
+  missingParents: 0,
+  groups: [],
+}
+
+/** 最安静的一份详情：只服务"面板能读出来"的缺省，具体用例自己覆盖字段。 */
+const DETAIL_FIXTURE: TrashDetailLike = {
+  entryId: 'fake',
+  cwd: '',
+  createdAt: 0,
+  lastActivity: 0,
+  logTitle: '',
+  models: [],
+  turnCount: 0,
+  userMessageCount: 0,
+  assistantMessageCount: 0,
+  toolCallCount: 0,
+  injectedCount: 0,
+  blocks: [],
+  olderCursor: null,
+}
+
+/** 归档详情的同款缺省（基座 + sessionId，没有清册身份格与子会话段）。 */
+const ARCHIVE_DETAIL_FIXTURE: ArchiveDetailLike = {
+  sessionId: 'fake',
+  archived: true,
+  cwd: '',
+  createdAt: 0,
+  lastActivity: 0,
+  logTitle: '',
+  models: [],
+  turnCount: 0,
+  userMessageCount: 0,
+  assistantMessageCount: 0,
+  toolCallCount: 0,
+  injectedCount: 0,
+  blocks: [],
+  olderCursor: null,
+}
+
+/** 检索缺省：空标题区、空正文页、已扫完（用例自己覆盖命中）。 */
+const SEARCH_PAGE_FIXTURE: SearchPageLike = {
+  titleHits: [],
+  bodyHits: [],
+  cursor: null,
+  scanned: 0,
+  total: 0,
+  skipped: [],
+}
+
+/** 筛选预览缺省：零命中空列表。 */
+const FILTER_PREVIEW_FIXTURE: FilterPreviewWire = {
+  moveScope: { kind: 'selection', followers: [] },
+  available: true,
+  sessionIds: [],
+  totalSessions: 0,
+  totalBytes: 0,
+  missingSizeCount: 0,
+  archivedCount: 0,
+  unownedCount: 0,
+  subagentCount: 0,
+  groups: [],
+  preview: [],
+}
+
+/** 缺省实现：安静成功，每个方法都交通道的落地面；`applyOutcomes` 的逐条回执仍由 `outcomes.ts`
+ *  组装（那一层是批量接口的判据，住回执自己的家），假件只把它包进成功信封。 */
+const DEFAULTS: SessionDeleteRemote = {
+  ping: async () => remoteOk('pong'),
+  // 缺省「有能力」：既有用例都在补暖区里点按钮；要测隐藏就覆盖成 `{ warm: false }`。
+  capabilities: async () => remoteOk({ warm: true }),
+  list: async () => remoteOk([]),
+  // 缺省测不到：确认框落「无法测量」；用例自己覆盖成具体字节。
+  releasePreview: async () => remoteOk({ groups: [] }),
+  scanOrphans: async () => remoteOk(EMPTY_ORPHANS),
+  scanAttachmentOrphans: async () => remoteOk({ count: 0, totalBytes: 0, items: [] }),
+  cleanAttachmentOrphans: async () => remoteOk({ removed: 0, freedBytes: 0, failed: 0 }),
+  scanProjectionCacheOrphans: async () => remoteOk({ count: 0 }),
+  cleanProjectionCacheOrphans: async () => remoteOk({ removed: 0, failed: 0 }),
+  detail: async () => remoteOk(DETAIL_FIXTURE),
+  archiveList: async () => remoteOk({ available: true, rows: [], totalBytes: 0, missingSizeCount: 0 }),
+  archiveDetail: async () => remoteOk(ARCHIVE_DETAIL_FIXTURE),
+  filterPreview: async () => remoteOk(FILTER_PREVIEW_FIXTURE),
+  // 缺省按旧宿主：没有补暖面 / 窗口补读不生效；用例自己覆盖成 available:true。
+  rowTitles: async () => remoteOk({ available: false }),
+  warmProjectionCache: async () => remoteOk({ available: false, reason: 'unsupported' }),
+  applyOutcomes: async (action, ids) => remoteOk(outcomes(action, ids)),
+  search: async () => remoteOk(SEARCH_PAGE_FIXTURE),
+  searchPreview: async (input) =>
+    remoteOk({
+      groupId: input.rowId,
+      rowId: input.rowId,
+      hitIndex: 0,
+      hitCount: 1,
+      previousHitMessageIndex: null,
+      nextHitMessageIndex: null,
+      messages: [],
+    }),
+  emptyTrash: async () => remoteOk({ removed: 0, freedBytes: 0 }),
+  progress: async () => remoteOk<WriteProgressWire>({ status: 'idle' }),
+}
+
+/** 只需要一段 `/apply` 的座位测试：通道形状的函数直接就是 deps（断言仍打原来那枚 mock）。
+ *  `progress` 给安静的 `idle` 缺省——认领轮询的用例在 `use-write-progress.test.ts` 自己驱动节奏。 */
+export function applyDeps(
+  applyOutcomes: (action: ApplyAction, ids: readonly string[]) => Promise<RemoteOutcome<ApplyOutcome[]>>,
+): OneShotDeps {
+  return { applyOutcomes, progress: async () => remoteOk<WriteProgressWire>({ status: 'idle' }) }
+}
+
+/** 覆盖表与旧假件同形：每个方法一枚 `vi.fn`（参数与落地面类型与生产 interface 保持不变，用例不必
+ *  改写法）。用例直接操纵它的 mock（`mockResolvedValueOnce` 等），再把结果交给组件——两边问的是
+ *  同一份现场。 */
+export function createFakeRemote(over: Partial<FakeRemote> = {}): FakeRemote {
+  const defaults: FakeRemote = {
+    ping: vi.fn(async () => DEFAULTS.ping()),
+    capabilities: vi.fn(async () => DEFAULTS.capabilities()),
+    list: vi.fn(async () => DEFAULTS.list()),
+    releasePreview: vi.fn(async (ids: readonly string[], signal?: AbortSignal) => DEFAULTS.releasePreview(ids, signal)),
+    scanOrphans: vi.fn(async () => DEFAULTS.scanOrphans()),
+    scanAttachmentOrphans: vi.fn(async () => DEFAULTS.scanAttachmentOrphans()),
+    cleanAttachmentOrphans: vi.fn(async () => DEFAULTS.cleanAttachmentOrphans()),
+    scanProjectionCacheOrphans: vi.fn(async () => DEFAULTS.scanProjectionCacheOrphans()),
+    cleanProjectionCacheOrphans: vi.fn(async () => DEFAULTS.cleanProjectionCacheOrphans()),
+    detail: vi.fn(async (entryId: string, before?: number) => DEFAULTS.detail(entryId, before)),
+    archiveList: vi.fn(async () => DEFAULTS.archiveList()),
+    archiveDetail: vi.fn(async (sessionId: string, before?: number, rootSessionId?: string) =>
+      DEFAULTS.archiveDetail(sessionId, before, rootSessionId),
+    ),
+    filterPreview: vi.fn(async (input: FilterPreviewInput) => DEFAULTS.filterPreview(input)),
+    rowTitles: vi.fn(async (ids: readonly string[]) => DEFAULTS.rowTitles(ids)),
+    warmProjectionCache: vi.fn(async (cursor?: string) => DEFAULTS.warmProjectionCache(cursor)),
+    applyOutcomes: vi.fn(async (action: ApplyAction, ids: readonly string[]) => DEFAULTS.applyOutcomes(action, ids)),
+    search: vi.fn(async (input: Parameters<SessionDeleteRemote['search']>[0]) => DEFAULTS.search(input)),
+    searchPreview: vi.fn(async (input: Parameters<SessionDeleteRemote['searchPreview']>[0]) =>
+      DEFAULTS.searchPreview(input),
+    ),
+    emptyTrash: vi.fn(async () => DEFAULTS.emptyTrash()),
+    progress: vi.fn(async () => DEFAULTS.progress()),
+  }
+  return { ...defaults, ...over }
+}

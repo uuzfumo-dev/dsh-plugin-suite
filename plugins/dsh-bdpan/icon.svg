@@ -1,0 +1,9 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bdpan-cloud" x1="12" y1="9" x2="22" y2="26" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#72BDF4"/><stop offset="1" stop-color="#4669D9"/>
+    </linearGradient>
+  </defs>
+  <path d="M11.5 26a6 6 0 0 1-.85-11.94A7.45 7.45 0 0 1 25 15a5.5 5.5 0 1 1 0 11Z" fill="url(#bdpan-cloud)"/>
+  <path d="M15.5 17h5M13.5 21h9" stroke="white" stroke-width="2.1" stroke-linecap="round"/>
+</svg>

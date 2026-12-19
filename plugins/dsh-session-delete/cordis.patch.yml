@@ -1,0 +1,4 @@
+# Modified by the local fork maintainers. See PROVENANCE.md.
+- insert:
+    - id: xrn1997-session-delete
+      name: 'dsh-session-delete'

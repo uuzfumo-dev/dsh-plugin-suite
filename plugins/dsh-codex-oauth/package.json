@@ -1,0 +1,76 @@
+{
+  "name": "dsh-codex-oauth",
+  "version": "0.3.1",
+  "description": "Use ChatGPT plan models in DeepSeek Harness through native OAuth and Responses",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eons2long/dsh-codex-oauth.git"
+  },
+  "homepage": "https://github.com/eons2long/dsh-codex-oauth#readme",
+  "bugs": {
+    "url": "https://github.com/eons2long/dsh-codex-oauth/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "openai-codex",
+    "oauth"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build-client.mjs",
+    "test": "npm run build && node --test test/*.mjs",
+    "test:live": "node scripts/verify-live.mjs"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "bin": {
+    "dsh-openai-codex": "bin/dsh-openai-codex.js"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "bin",
+    "client",
+    "scripts/patch-tui-quota-placement.mjs",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
+    "SPEC.md",
+    "PROVENANCE.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ],
+      "platform": "web"
+    }
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "@deepseek-ai/dsh-compaction-basic": "0.3.0-rc.2"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2",
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-atomic-write": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2"
+  },
+  "private": true
+}

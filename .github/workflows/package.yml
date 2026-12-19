@@ -1,0 +1,78 @@
+name: Package and Release
+on:
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: 'all（全部授权插件）或逗号分隔的插件目录名'
+        type: string
+        default: all
+        required: true
+      publish:
+        description: '从默认分支发布完整白名单快照到 GitHub Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          PLUGINS: ${{ inputs.plugins }}
+          PUBLISH: ${{ inputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$PLUGINS" == all ]] || {
+              echo '::error::Release requires the default branch and plugins=all'; exit 1;
+            }
+          fi
+          node .github/scripts/plan.mjs package
+      - env:
+          SELECTED: ${{ steps.plan.outputs.plugins }}
+        run: node .github/scripts/check.mjs package
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suite-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: inputs.publish && inputs.plugins == 'all' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: artifacts
+      - working-directory: artifacts
+        run: sha256sum --strict -c SHA256SUMS
+      - working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="suite-$(TZ=Asia/Shanghai date +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Plugin snapshot: $GITHUB_SHA. See manifest.json for included versions." \
+            ./*.tgz manifest.json SHA256SUMS

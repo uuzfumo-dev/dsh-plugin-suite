@@ -1,0 +1,79 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  schedule:
+    - cron: '17 19 * * 0'
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: 'all 或逗号分隔的插件目录名'
+        default: all
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      plugins: ${{ steps.plan.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - id: plan
+        env:
+          PLUGINS: ${{ inputs.plugins }}
+        run: node .github/scripts/plan.mjs
+
+  check:
+    needs: plan
+    if: needs.plan.outputs.plugins != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        plugin: ${{ fromJSON(needs.plan.outputs.plugins) }}
+        node: ${{ fromJSON(github.event_name == 'schedule' && '[24,26]' || '[24]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - if: hashFiles(format('plugins/{0}/pnpm-lock.yaml', matrix.plugin)) != ''
+        run: npm install --global pnpm@11.25.0
+      - env:
+          PLUGIN: ${{ matrix.plugin }}
+        run: node .github/scripts/check.mjs
+
+  summary:
+    name: Summary
+    needs: [plan, check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          PLAN: ${{ needs.plan.result }}
+          RESULT: ${{ needs.check.result }}
+          PLUGINS: ${{ needs.plan.outputs.plugins }}
+        run: |
+          echo "Selected: $PLUGINS; checks: $RESULT" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PLAN" == success ]]
+          [[ "$RESULT" == success || ( "$PLUGINS" == '[]' && "$RESULT" == skipped ) ]]

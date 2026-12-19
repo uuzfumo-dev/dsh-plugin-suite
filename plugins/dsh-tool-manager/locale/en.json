@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugin Tool Manager",
+    "description": "Manage enabled plugins' Agent tools on demand: hide low-frequency plugin tools by default to save tokens while keeping panels and non-tool features alive, with @ mention pre-activation, optional collaborative custom-reference sync, Agent search/enable meta-tools, and per-session persistence."
+  }
+}

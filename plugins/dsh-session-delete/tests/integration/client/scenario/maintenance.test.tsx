@@ -1,0 +1,709 @@
+/**
+ * 主面板「维护」档的**用户场景层**：验证左栏切换、内联预览工作区（不再依赖弹窗看明细）、
+ * 底部操作条确认清理、补暖、按条件筛选勾选并移入，以及「可调项」分层的读写闭环。
+ */
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { UndoToast } from '../../../../src/client/features/write/index.js'
+import { TrashPanel } from '../../../../src/client/features/trash/trash-panel.js'
+import { FILTER_DELETE_CHUNK_SIZE } from '../../../../src/shared/apply-actions.js'
+import { getDefaultClientScene } from '../../../../src/client/scene.js'
+import {
+  AGENT_OFF,
+  type ApplyOutcome,
+  type FilterPreviewWire,
+  type OrphanReportWire,
+} from '../../../../src/shared/wire.js'
+import type { ApplyAction } from '../../../../src/shared/routes.js'
+import { zhTranslate, type Translate } from '../../../../src/client/lib/copy.js'
+import { DEFAULT_CONFIG } from '../../../../src/server/config.js'
+import type { ConfigForm, ConfigSnapshot } from '../../../../src/client/scene.js'
+import { installWidthObserver } from '../../../client/support/observe-width.js'
+import { createFakeRemote, remoteOk, type FakeRemote } from '../../../client/support/fake-remote.js'
+import { outcomes, deleteOutcomes, trashRow, failed, ok } from '../../../client/support/outcomes.js'
+import type { RemoteOutcome } from '../../../../src/client/api/remote.js'
+
+/** 无主子会话报告：一组两个孩子，字节按组给。 */
+const ORPHANS: OrphanReportWire = {
+  roots: ['kid-1', 'kid-2'],
+  totalSessions: 2,
+  totalBytes: 4096,
+  missingParents: 1,
+  groups: [{ projectDir: '--p--', sessions: 2, bytes: 4096 }],
+}
+
+const FILTER_MATCHES: FilterPreviewWire = {
+  moveScope: { kind: 'selection', followers: [] },
+  available: true,
+  sessionIds: ['mnemon-1', 'mnemon-2'],
+  totalSessions: 2,
+  totalBytes: 1024,
+  missingSizeCount: 0,
+  archivedCount: 0,
+  unownedCount: 2,
+  subagentCount: 0,
+  groups: [{ projectDir: '--bg--', count: 2, bytes: 1024 }],
+  preview: [
+    {
+      sessionId: 'mnemon-1',
+      projectDir: '--bg--',
+      title: '记忆整理 1',
+      owned: false,
+      archived: false,
+      subagent: false,
+      sizeBytes: 512,
+    },
+    {
+      sessionId: 'mnemon-2',
+      projectDir: '--bg--',
+      title: '记忆整理 2',
+      owned: false,
+      archived: false,
+      subagent: false,
+      sizeBytes: 512,
+    },
+  ],
+}
+
+function makeDeps(over: Partial<FakeRemote> = {}) {
+  let snapshot: ConfigSnapshot = {
+    status: 'ready',
+    revision: 0,
+    writable: true,
+    value: DEFAULT_CONFIG,
+    base: DEFAULT_CONFIG,
+    user: {},
+  }
+  const listeners = new Set<() => void>()
+  const publish = (patch: Partial<ConfigSnapshot>) => {
+    snapshot = { ...snapshot, ...patch }
+    for (const listener of listeners) listener()
+  }
+  const mutate = vi.fn<ConfigForm['mutate']>(async (ops, revision) => {
+    if (snapshot.revision !== revision) return false
+    const current = structuredClone(snapshot.value) as Record<string, unknown>
+    const user = structuredClone(snapshot.user) as Record<string, unknown>
+    const base = snapshot.base as Record<string, unknown>
+    const overrides = { ...(user.agent as object) }
+    for (const op of ops) {
+      const key = op.path.at(-1) ?? ''
+      const agent = op.path[0] === 'agent'
+      const layer = agent ? overrides : user
+      if (agent) user.agent = overrides
+      if (op.op === 'unset') Reflect.deleteProperty(layer, key)
+      else Object.assign(layer, { [key]: op.value })
+      const inherited = agent ? (base.agent as Record<string, unknown>) : base
+      Object.assign(agent ? (current.agent as object) : current, { [key]: op.op === 'set' ? op.value : inherited[key] })
+    }
+    publish({ revision: revision + 1, value: current, user })
+    return true
+  })
+  const get = vi.fn(() => ({
+    getSnapshot: () => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    mutate,
+  }))
+  getDefaultClientScene().settings.set({
+    get,
+    describe: () => ({ getSnapshot: () => ({ error: null }), subscribe: () => () => {}, ensure: async () => {} }),
+  })
+  return Object.assign(
+    createFakeRemote({
+      list: vi.fn(async () => remoteOk([])),
+      applyOutcomes: vi.fn(
+        async (action: ApplyAction, ids: readonly string[]): Promise<RemoteOutcome<ApplyOutcome[]>> =>
+          remoteOk(outcomes(action, ids)),
+      ),
+      ...over,
+    }),
+    { get, mutate, publish },
+  )
+}
+
+/** 宽档：左清单右详情（jsdom 量不到宽度，这趟替身是必需的）。 */
+function renderWide(deps: FakeRemote): void {
+  const observer = installWidthObserver()
+  render(<TrashPanel deps={deps} />)
+  act(() => {
+    observer.pump(1200)
+  })
+}
+
+function slotElement(slot: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(`[data-dsh-session-delete="${slot}"]`)
+  if (element === null) throw new Error(`missing slot element: ${slot}`)
+  return element
+}
+
+function clickMaintNav(name: string): void {
+  const nav = within(screen.getByRole('navigation', { name: '维护项目' }))
+  fireEvent.click(nav.getByRole('button', { name }))
+}
+
+describe('面板维护与设置 · 用户场景', () => {
+  it('整批移入时末项已随首块的父会话移走，尾块仍按批量判幂等，实际数含未命中的孩子', async () => {
+    const sessionIds = [
+      'mnemon-1',
+      ...Array.from({ length: FILTER_DELETE_CHUNK_SIZE - 1 }, (_, i) => `mnemon-${i + 2}`),
+      'child',
+    ]
+    const total = sessionIds.length + 1
+    const report: FilterPreviewWire = {
+      ...FILTER_MATCHES,
+      sessionIds,
+      totalSessions: sessionIds.length,
+      unownedCount: sessionIds.length,
+      moveScope: {
+        kind: 'all',
+        total,
+        owned: 1,
+        chunks: [
+          { size: FILTER_DELETE_CHUNK_SIZE - 1, guard: { extraIds: ['child', 'external'], ownedIds: ['external'] } },
+          { size: 2, guard: { extraIds: [], ownedIds: [] } },
+        ],
+      },
+    }
+    const requests: string[][] = []
+    const deps = makeDeps({
+      filterPreview: vi.fn(async () => remoteOk(report)),
+      applyOutcomes: vi.fn(async (_action: ApplyAction, ids: readonly string[]) => {
+        requests.push([...ids])
+        return remoteOk(
+          ids.map((id) => {
+            if (id === 'child')
+              return ids.length === 1 ? failed('delete', id, '会话目录不存在') : ok('delete', id, null)
+            const row = trashRow(`entry-${id}`, id)
+            return ok('delete', id, id === 'mnemon-1' ? { ...row, movedCount: 3 } : row)
+          }),
+        )
+      }),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    const pane = within(slotElement('maintenance-filter'))
+    fireEvent.click(pane.getByRole('button', { name: '筛选预览' }))
+    const name = zhTranslate('maintenance.filter.confirmAll', { count: total })
+    fireEvent.click(await screen.findByRole('button', { name }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/其中 1 个会话仍/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name }))
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests.flat()).toEqual(sessionIds)
+    expect(deps.applyOutcomes).toHaveBeenNthCalledWith(1, 'delete', requests[0], {
+      extraIds: ['child', 'external'],
+      ownedIds: ['external'],
+    })
+    expect(deps.applyOutcomes).toHaveBeenNthCalledWith(2, 'delete', requests[1], { extraIds: [], ownedIds: [] })
+    expect(requests.every((chunk) => chunk.length > 1 && chunk.length <= FILTER_DELETE_CHUNK_SIZE)).toBe(true)
+    expect(await pane.findByText(zhTranslate('maintenance.filter.done', { count: total }))).toBeInTheDocument()
+  })
+
+  it('取消勾选同组的孩子仍提示随父移入，另一个取消的工作区会话不计入确认', async () => {
+    const report: FilterPreviewWire = {
+      ...FILTER_MATCHES,
+      sessionIds: ['mnemon-1', 'mnemon-2', 'other'],
+      totalSessions: 3,
+      unownedCount: 1,
+      preview: [
+        ...FILTER_MATCHES.preview.map((row, index) => ({ ...row, owned: index === 1, subagent: index === 1 })),
+        { sessionId: 'other', projectDir: '--bg--', owned: true, archived: false, subagent: false, title: '无关会话' },
+      ],
+      moveScope: { kind: 'selection', followers: [{ sessionId: 'mnemon-2', owned: true, via: ['mnemon-1'] }] },
+    }
+    const deps = makeDeps({
+      filterPreview: vi.fn(async () => remoteOk(report)),
+      applyOutcomes: vi.fn(async () =>
+        remoteOk(
+          outcomes('delete', ['mnemon-1'], {
+            'mnemon-1': { value: { ...trashRow('entry-1', 'mnemon-1'), movedCount: 2 } },
+          }),
+        ),
+      ),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    const pane = within(slotElement('maintenance-filter'))
+    fireEvent.click(pane.getByRole('button', { name: '筛选预览' }))
+    fireEvent.click(await pane.findByRole('checkbox', { name: '记忆整理 2' }))
+    fireEvent.click(pane.getByRole('checkbox', { name: '无关会话' }))
+    expect(pane.getByText(/已选 1 个会话，另有 1 个子会话/)).toBeInTheDocument()
+    fireEvent.click(within(slotElement('maintenance-actionbar')).getByRole('button', { name: '移入回收站（2 条）' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/已选 1 个会话，另有 1 个子会话/)).toBeInTheDocument()
+    expect(dialog.getByText(/其中 1 个会话仍/)).toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: '移入回收站（2 条）' }))
+    await waitFor(() =>
+      expect(deps.applyOutcomes).toHaveBeenCalledWith('delete', ['mnemon-1'], {
+        extraIds: ['mnemon-2'],
+        ownedIds: ['mnemon-2'],
+      }),
+    )
+    expect(await pane.findByText(/已移入回收站 2 个会话/)).toBeInTheDocument()
+  })
+
+  it('按条件移入回收站：内联展示项目分布与逐条勾选清单，支持取消勾选后再通过底部操作条移入', async () => {
+    const deps = makeDeps({
+      filterPreview: vi.fn(async () => remoteOk(FILTER_MATCHES)),
+      applyOutcomes: vi.fn(async () => remoteOk(deleteOutcomes(['mnemon-2']))),
+    })
+    renderWide(deps)
+    expect(deps.get).not.toHaveBeenCalled()
+
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    expect(deps.filterPreview).not.toHaveBeenCalled()
+    expect(deps.scanOrphans).not.toHaveBeenCalled()
+    expect(deps.scanAttachmentOrphans).not.toHaveBeenCalled()
+    expect(deps.scanProjectionCacheOrphans).not.toHaveBeenCalled()
+    expect(deps.warmProjectionCache).not.toHaveBeenCalled()
+    expect(deps.get).not.toHaveBeenCalled()
+
+    const pane = slotElement('maintenance-filter')
+    fireEvent.change(within(pane).getByLabelText('ID 前缀'), { target: { value: 'mnemon-*' } })
+    fireEvent.click(within(pane).getByRole('button', { name: '筛选预览' }))
+
+    // 项目分布与命中会话直接内联铺在右侧工作区（打开确认框前就看得见、能勾选）。
+    expect(await within(pane).findByText(/命中 2 个会话/)).toBeInTheDocument()
+    expect(within(pane).getByText('bg · 2 个 · 1.0KB')).toBeInTheDocument()
+    expect(within(pane).getByText('记忆整理 1')).toBeInTheDocument()
+    expect(within(pane).getByText('记忆整理 2')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 在右侧工作区里直接取消勾选第一条，底部操作条计数同步缩成 1 条。
+    fireEvent.click(within(pane).getByRole('checkbox', { name: '记忆整理 1' }))
+    const actionbar = slotElement('maintenance-actionbar')
+    expect(within(actionbar).getByText('已选 1 / 2 个会话')).toBeInTheDocument()
+    fireEvent.click(within(actionbar).getByRole('button', { name: '移入回收站（1 条）' }))
+
+    // 紧凑确认框只做最终确认，不再复制那份列表。
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.queryByText('记忆整理 2')).not.toBeInTheDocument()
+    fireEvent.click(dialog.getByRole('button', { name: '移入回收站（1 条）' }))
+
+    await waitFor(() => {
+      expect(deps.applyOutcomes).toHaveBeenCalledWith('delete', ['mnemon-2'], { extraIds: [], ownedIds: [] })
+    })
+    expect(await within(pane).findByText('已移入回收站 1 个会话（可随时在回收站恢复）。')).toBeInTheDocument()
+  })
+
+  it('孤儿附件：内联平铺缩略图廊供直接浏览，再通过底部操作条确认清理', async () => {
+    const deps = makeDeps({
+      scanAttachmentOrphans: vi.fn(async () =>
+        remoteOk({
+          count: 2,
+          totalBytes: 2048,
+          items: [
+            { attachmentId: 'att-1', bytes: 1024 },
+            { attachmentId: 'att-2', bytes: 1024 },
+          ],
+        }),
+      ),
+      cleanAttachmentOrphans: vi.fn(async () => remoteOk({ removed: 2, freedBytes: 2048, failed: 0 })),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('孤儿附件')
+
+    expect(deps.scanAttachmentOrphans).not.toHaveBeenCalled()
+    const pane = slotElement('maintenance-attachments')
+    expect(within(pane).getByText('尚未检查')).toBeInTheDocument()
+
+    fireEvent.click(within(pane).getByRole('button', { name: '检查' }))
+    // 缩略图廊直接内联铺在工作区，无需打开确认框就能看图。
+    expect(await within(pane).findAllByRole('button', { name: /打开图片/ })).toHaveLength(2)
+    expect(deps.scanAttachmentOrphans).toHaveBeenCalledTimes(1)
+    expect(pane.querySelector('[data-sd-attachment-strip]')).not.toBeNull()
+
+    const actionbar = slotElement('maintenance-actionbar')
+    fireEvent.click(within(actionbar).getByRole('button', { name: '清理这些附件' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(document.querySelectorAll('[data-sd-attachment-strip]')).toHaveLength(1)
+    fireEvent.click(dialog.getByRole('button', { name: '清理这些附件' }))
+
+    await waitFor(() => {
+      expect(deps.cleanAttachmentOrphans).toHaveBeenCalledTimes(1)
+    })
+    expect(await within(pane).findByText(/已清理 2 个/)).toBeInTheDocument()
+  })
+
+  it('孤儿会话：内联展示项目分组，切回回收站再切回维护仍保留所在项目与已查报告', async () => {
+    const deps = makeDeps({
+      scanOrphans: vi.fn(async () => remoteOk(ORPHANS)),
+      applyOutcomes: vi.fn(async (action: ApplyAction, ids: readonly string[]) =>
+        remoteOk(
+          action === 'orphan-clean'
+            ? [{ id: 'kid-1', action, ok: true, value: { removed: 2, freedBytes: 4096 } }]
+            : outcomes(action, ids),
+        ),
+      ),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('孤儿会话')
+
+    const pane = slotElement('maintenance-orphans')
+    expect(deps.scanOrphans).not.toHaveBeenCalled()
+    fireEvent.click(within(pane).getByRole('button', { name: '检查' }))
+    await waitFor(() => {
+      expect(deps.scanOrphans).toHaveBeenCalledTimes(1)
+    })
+    expect(await within(slotElement('orphan-banner')).findByText(/回收站之外发现 2 个无主子会话/)).toBeInTheDocument()
+    expect(within(pane).getByText('p · 2 个 · 4.0KB')).toBeInTheDocument()
+    // 左栏状态跟着这一档的检查结果走（不必切进右栏也能看见有没有查、查出几条）。
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('navigation', { name: '维护项目' })).getByRole('button', { name: '孤儿会话' })
+          .textContent,
+      ).toContain('2 个')
+    })
+
+    // 切到回收站再切回来，当前左栏项目（「孤儿会话」）与已查报告一起保留。
+    fireEvent.click(screen.getByRole('button', { name: /^回收站/ }))
+    fireEvent.click(screen.getByRole('button', { name: '维护' }))
+    expect(within(slotElement('orphan-banner')).getByText(/回收站之外发现 2 个无主子会话/)).toBeInTheDocument()
+
+    const actionbar = slotElement('maintenance-actionbar')
+    fireEvent.click(within(actionbar).getByRole('button', { name: '清理' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: '清理' }))
+    await waitFor(() => {
+      expect(deps.applyOutcomes).toHaveBeenCalledWith('orphan-clean', ['kid-1', 'kid-2'])
+    })
+  })
+
+  it('投影缓存：孤儿检查/清理与补暖在「投影缓存」页共存并各自工作', async () => {
+    const deps = makeDeps({
+      scanProjectionCacheOrphans: vi.fn(async () => remoteOk({ count: 3 })),
+      cleanProjectionCacheOrphans: vi.fn(async () => remoteOk({ removed: 3, failed: 0 })),
+      warmProjectionCache: vi.fn(async () => remoteOk({ available: true, filled: 5, failed: 0 })),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('投影缓存')
+
+    const pane = slotElement('maintenance-projection')
+    fireEvent.click(within(pane).getByRole('button', { name: '检查' }))
+    expect(await within(pane).findByText('发现 3 条没有对应会话的投影缓存记录')).toBeInTheDocument()
+
+    fireEvent.click(within(pane).getByRole('button', { name: '清理这些记录' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: '清理这些记录' }))
+    await waitFor(() => {
+      expect(deps.cleanProjectionCacheOrphans).toHaveBeenCalledTimes(1)
+    })
+    expect(await within(pane).findByText('已清理 3 条投影缓存记录')).toBeInTheDocument()
+
+    fireEvent.click(within(pane).getByRole('button', { name: '开始补暖' }))
+    expect(await within(pane).findByText('已补暖 5 条')).toBeInTheDocument()
+  })
+
+  it('维护段空态：未检查时只提示怎么开始，查出结果后空态收起、清理动作落在底部操作条', async () => {
+    const deps = makeDeps({
+      scanProjectionCacheOrphans: vi.fn(async () => remoteOk({ count: 2 })),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('投影缓存')
+
+    const pane = slotElement('maintenance-projection')
+    const hint = within(pane).getByRole('status')
+    expect(hint).toHaveTextContent('检查')
+    expect(document.querySelector('[data-dsh-session-delete="maintenance-actionbar"]')).toBeNull()
+
+    fireEvent.click(within(pane).getByRole('button', { name: '检查' }))
+    expect(await within(pane).findByText('发现 2 条没有对应会话的投影缓存记录')).toBeInTheDocument()
+    expect(hint).not.toBeInTheDocument()
+
+    // 清理动作从横幅移到常驻底部操作条：查出结果后唯一入口在这里。
+    const actionbar = slotElement('maintenance-actionbar')
+    expect(within(actionbar).getByRole('button', { name: '清理这些记录' })).toBeInTheDocument()
+  })
+
+  it('激活探测到宿主没有补暖面 ⇒ 补暖区整块隐藏，投影缓存检查照常', async () => {
+    getDefaultClientScene().capabilities.setWarm(false)
+    const deps = makeDeps({
+      scanProjectionCacheOrphans: vi.fn(async () => remoteOk({ count: 0 })),
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('投影缓存')
+
+    const pane = slotElement('maintenance-projection')
+    expect(within(pane).queryByRole('button', { name: '开始补暖' })).toBeNull()
+    expect(within(pane).queryByText('补暖投影缓存')).toBeNull()
+
+    fireEvent.click(within(pane).getByRole('button', { name: '检查' }))
+    expect(await within(pane).findByText('没有发现')).toBeInTheDocument()
+    expect(within(pane).getByRole('status')).toHaveTextContent('没有需要清理的项目')
+    expect(within(pane).queryByRole('button', { name: '清理这些记录' })).toBeNull()
+  })
+
+  it('Agent 权限：默认关闭，开启和免询问写入分别确认，彻底删除只能每次询问', async () => {
+    const deps = makeDeps()
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    const toggle = await screen.findByRole('switch', { name: '允许 Agent 使用会话管理工具' })
+    const trash = screen.getByRole('combobox', { name: '移入回收站' })
+    expect(toggle).not.toBeChecked()
+    expect(trash).toBeDisabled()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: '继续配置' }))
+    expect(trash).toHaveValue('deny')
+    const purge = screen.getByRole('combobox', { name: '彻底删除' })
+    expect(within(purge).queryByRole('option', { name: '始终允许' })).toBeNull()
+    fireEvent.change(purge, { target: { value: 'ask' } })
+    fireEvent.change(trash, { target: { value: 'allow' } })
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(trash).toHaveValue('deny')
+    fireEvent.change(trash, { target: { value: 'allow' } })
+    fireEvent.click(screen.getByRole('button', { name: '始终允许' }))
+    expect(deps.mutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(deps.mutate).toHaveBeenCalledWith(
+        [
+          { op: 'set', path: ['agent', 'enabled'], value: true },
+          { op: 'set', path: ['agent', 'trash'], value: 'allow' },
+          { op: 'set', path: ['agent', 'purge'], value: 'ask' },
+        ],
+        0,
+      ),
+    )
+    await screen.findByText('已保存，立即生效。')
+    fireEvent.click(toggle)
+    expect(trash).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(deps.mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['agent', 'enabled'], value: false }], 1),
+    )
+  })
+
+  it('可调项保留非法输入和关联错误，放弃后恢复当前值且不写入', async () => {
+    const deps = makeDeps()
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    const field = await screen.findByLabelText('孤儿附件预览条数')
+    fireEvent.change(field, { target: { value: '9a' } })
+    expect(field).toHaveValue('9a')
+    expect(field).toHaveAccessibleDescription(/整数/)
+    expect(screen.getByRole('alert')).toHaveTextContent('整数')
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }))
+    expect(await screen.findByLabelText('孤儿附件预览条数')).toHaveValue('200')
+    expect(deps.mutate).not.toHaveBeenCalled()
+  })
+
+  it('只读设置可查看，不会显示正在保存或提交变更', async () => {
+    const deps = makeDeps()
+    deps.publish({ writable: false, revision: 4 })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    expect(await screen.findByText('设置只读。')).toBeInTheDocument()
+    expect(screen.getByLabelText('孤儿附件预览条数')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(deps.mutate).not.toHaveBeenCalled()
+  })
+
+  it('全部关闭逐项写入禁止，避免恢复继承的授权', async () => {
+    const deps = makeDeps()
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    fireEvent.click(await screen.findByRole('button', { name: '全部关闭' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(deps.mutate).toHaveBeenCalledWith(
+        Object.entries(AGENT_OFF).map(([key, value]) => ({ op: 'set', path: ['agent', key], value })),
+        0,
+      ),
+    )
+  })
+
+  it('旧权限被撤销后保存冲突，重新加载最新权限，不能重试旧授权', async () => {
+    const deps = makeDeps()
+    deps.publish({ revision: 1, value: { ...DEFAULT_CONFIG, agent: { ...AGENT_OFF, enabled: true, trash: 'allow' } } })
+    deps.mutate.mockImplementationOnce(async () => {
+      deps.publish({ revision: 2, value: DEFAULT_CONFIG })
+      return false
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    fireEvent.change(await screen.findByRole('combobox', { name: '查看回收站' }), { target: { value: 'ask' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('重新选择')
+    expect(screen.getByText('请重新选择此项')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '查看回收站' })).toHaveValue('ask')
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: '覆盖保存' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }))
+    expect(await screen.findByRole('switch')).not.toBeChecked()
+    expect(screen.getByRole('combobox', { name: '移入回收站' })).toHaveValue('deny')
+    expect(deps.mutate).toHaveBeenCalledTimes(1)
+  })
+
+  it('设置响应缺 Agent 字段时按关闭显示，不整页失败', async () => {
+    const deps = makeDeps()
+    deps.publish({
+      revision: 2,
+      value: { orphanPreviewLimit: 200, maxAttachmentBytes: 20 * 1024 * 1024, maxJsonRefBytes: 10 * 1024 * 1024 },
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    const toggle = await screen.findByRole('switch', { name: '允许 Agent 使用会话管理工具' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByRole('combobox', { name: '查看回收站' })).toHaveValue('deny')
+    expect(screen.getByRole('combobox', { name: '查看回收站' })).toBeDisabled()
+  })
+
+  it('设置响应带未知键时只取已知字段，不阻塞表单', async () => {
+    const deps = makeDeps()
+    deps.publish({
+      revision: 3,
+      value: {
+        ...DEFAULT_CONFIG,
+        futureTop: true,
+        agent: { ...AGENT_OFF, enabled: true, list: 'ask', futureTool: 'allow' },
+      },
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    expect(await screen.findByRole('switch', { name: '允许 Agent 使用会话管理工具' })).toBeChecked()
+    expect(screen.getByRole('combobox', { name: '查看回收站' })).toHaveValue('ask')
+  })
+
+  it('同值覆盖也能恢复继承，预览、放弃和保存分开', async () => {
+    const deps = makeDeps()
+    deps.publish({ user: { orphanPreviewLimit: 200 } })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    fireEvent.click(await screen.findByRole('button', { name: /恢复继承/ }))
+    expect(deps.mutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }))
+    fireEvent.click(screen.getByRole('button', { name: /恢复继承/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await screen.findByText('已保存，立即生效。')
+    expect(deps.mutate).toHaveBeenCalledWith([{ op: 'unset', path: ['orphanPreviewLimit'] }], 0)
+    expect(screen.queryByText('已覆盖')).toBeNull()
+  })
+
+  it('外部更新保留草稿，只有显式覆盖才按屏幕上的新版本写入', async () => {
+    const deps = makeDeps()
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    const input = await screen.findByLabelText('孤儿附件预览条数')
+    fireEvent.change(input, { target: { value: '120' } })
+    act(() =>
+      deps.publish({
+        revision: 5,
+        writable: false,
+        value: { ...DEFAULT_CONFIG, orphanPreviewLimit: 180, maxJsonRefBytes: 300 },
+      }),
+    )
+    expect(input).toHaveValue('120')
+    expect(input).toBeDisabled()
+    expect(screen.getByLabelText('附件引用扫描的单 JSON 上限')).toHaveValue('300')
+    act(() => deps.publish({ writable: true }))
+    fireEvent.submit(screen.getByRole('button', { name: '覆盖保存' }))
+    expect(deps.mutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '覆盖保存' }))
+    await screen.findByText('已保存，立即生效。')
+    expect(deps.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['orphanPreviewLimit'], value: 120 }], 5)
+  })
+
+  it('权限独立于异常的数值，恢复继承开启时也需要确认', async () => {
+    const deps = makeDeps()
+    deps.publish({
+      value: { ...DEFAULT_CONFIG, orphanPreviewLimit: 0 },
+      base: { ...DEFAULT_CONFIG, agent: { ...AGENT_OFF, enabled: true } },
+      user: { agent: { enabled: false } },
+    })
+    renderWide(deps)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('Agent 权限')
+    fireEvent.click(await screen.findByRole('button', { name: /恢复继承/ }))
+    fireEvent.click(screen.getByRole('button', { name: '继续配置' }))
+    expect(screen.getByRole('switch')).toBeChecked()
+    expect(deps.mutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await screen.findByText('已保存，立即生效。')
+    expect(deps.mutate).toHaveBeenCalledWith([{ op: 'unset', path: ['agent', 'enabled'] }], 0)
+  })
+
+  it('保存中切换子页，宿主拒绝后显示未保存的通知', async () => {
+    const deps = makeDeps()
+    let resolveWrite = (_accepted: boolean) => {}
+    deps.mutate.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveWrite = resolve
+      }),
+    )
+    renderWide(deps)
+    render(<UndoToast deps={deps} />)
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    fireEvent.change(await screen.findByLabelText('孤儿附件预览条数'), { target: { value: '123' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    clickMaintNav('Agent 权限')
+    resolveWrite(false)
+    expect(await screen.findByText(/未保存的设置/)).toBeInTheDocument()
+    clickMaintNav('可调项')
+    expect(await screen.findByLabelText('孤儿附件预览条数')).toHaveValue('200')
+  })
+
+  it('语言变化不重置未保存的设置草稿', async () => {
+    const deps = makeDeps()
+    const translate =
+      (unavailable: string): Translate =>
+      (key, params) =>
+        key === 'config.unavailable' ? unavailable : zhTranslate(key, params)
+    const observer = installWidthObserver()
+    const { rerender } = render(<TrashPanel deps={deps} t={translate('甲')} />)
+    act(() => {
+      observer.pump(1200)
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    clickMaintNav('可调项')
+    const input = await screen.findByLabelText<HTMLInputElement>('孤儿附件预览条数')
+    fireEvent.change(input, { target: { value: '120' } })
+    expect(deps.get).toHaveBeenCalledTimes(1)
+    rerender(<TrashPanel deps={deps} t={translate('乙')} />)
+    expect(deps.get).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText<HTMLInputElement>('孤儿附件预览条数')).toHaveValue('120')
+  })
+
+  it('可调项：点进维护左栏「可调项」才读一次，修改并保存后回填状态', async () => {
+    const deps = makeDeps()
+    renderWide(deps)
+    expect(deps.get).not.toHaveBeenCalled()
+
+    fireEvent.click(await screen.findByRole('button', { name: '维护' }))
+    expect(deps.get).not.toHaveBeenCalled()
+
+    clickMaintNav('可调项')
+    await waitFor(() => {
+      expect(deps.get).toHaveBeenCalledTimes(1)
+    })
+    const input = await screen.findByLabelText<HTMLInputElement>('孤儿附件预览条数')
+    fireEvent.change(input, { target: { value: '120' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => {
+      expect(deps.mutate).toHaveBeenCalledWith([{ op: 'set', path: ['orphanPreviewLimit'], value: 120 }], 0)
+    })
+    expect(await screen.findByText('已保存，立即生效。')).toBeInTheDocument()
+  })
+})

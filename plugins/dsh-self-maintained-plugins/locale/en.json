@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Self-Maintained Plugins Group",
+    "description": "Adds a Self-Maintained Plugins group to the Installed plugins page with two-way moving between Installed and Self-Maintained groups without affecting plugin functionality."
+  }
+}

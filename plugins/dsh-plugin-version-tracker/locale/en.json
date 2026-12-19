@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plugin Version Tracker",
+    "description": "Adds a Version Tracker tab to the Plugins page to track plugin versions by market index source, npm package name, or GitHub repository link and compare them with installed bundles."
+  }
+}

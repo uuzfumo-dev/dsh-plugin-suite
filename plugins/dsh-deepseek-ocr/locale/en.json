@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DeepSeek OCR",
+    "description": "Adds an ocr tool that recognizes PDF, Word, PowerPoint, and image files through DeepSeek's official OCR API, reusing the DeepSeek credential already configured in DSH. Returns per-page text and distinguishes missing credentials, rejected keys, file problems, service limits, and transient failures with stable OCR_* error codes."
+  }
+}

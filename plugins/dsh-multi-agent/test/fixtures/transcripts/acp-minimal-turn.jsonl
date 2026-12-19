@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-demo","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking package version."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-demo","update":{"sessionUpdate":"tool_call","toolCallId":"call-demo-1","title":"read_file","kind":"read","status":"in_progress","rawInput":{"path":"/home/dev/demo-project/package.json"},"locations":[{"path":"/home/dev/demo-project/package.json","line":1}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-demo","update":{"sessionUpdate":"tool_call_update","toolCallId":"call-demo-1","title":"read_file","kind":"read","status":"completed","content":[{"type":"text","text":"{\"name\":\"demo\",\"version\":\"1.0.0\"}"}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-demo","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Version is 1.0.0."}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-sess-demo","update":{"sessionUpdate":"usage_update","used":12500,"size":1048576}}}

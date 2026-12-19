@@ -1,0 +1,310 @@
+/*! Modified by the local fork maintainers. See PROVENANCE.md. */
+/**
+ * 浏览器半入口：**一张贡献表 + 一个注册循环**注册全部槽位贡献，注册前先探取数通道。
+ * 会话菜单由 ctx.contextMenus 提供数据动作。槽位口径以宿主 slot-catalog（`@deepseek-ai/dsh-cordis-client-runner`
+ * 的 `CLIENT_SLOT_API`）为准：浮层 `shell.overlay` 原文 "a badge, a toast stack or a status pill all belong here"；
+ * 面板行 `sidebar.panellist` 由宿主侧栏出按钮、清单 id 寻址同名 `main` 面板（同字 key、成对注册）；
+ * 维护与可调项均住回收站主面板的平级档位，不再占用插件详情页 `plugins.bundle.config` 槽位。
+ * 硬约束：inject 只写宿主必给的 `slots`，可选服务走 `ctx.get`（写错代价是进程死）；探测不过则不注册。
+ * 宿主 ctx 用本地窄镜像：只声明用到的成员 + 一次强转，不装宿主类型包、不做 declare module 增强。
+ */
+import type { ComponentProps, ComponentType } from 'react'
+import { BatchBar, BatchPickButton, BatchPickCheckbox } from './features/batch/index.js'
+import {
+  installSessionMenus,
+  NEVER_SESSIONS,
+  useSessionLive,
+  installArchiveHostWatch,
+  withErrorBoundary,
+  type UseSessions,
+} from './features/host/index.js'
+import { type ClientContextLike, type SlotRegistration } from './lib/context.js'
+import { createTranslate, type Translate } from './lib/copy.js'
+import { installFailureTranslator } from './lib/failure.js'
+import { DeleteActionHost, UndoToast } from './features/write/index.js'
+import { bindMainView } from './state/main-view.js'
+import { PLUGIN_ID, PLUGIN_KEY_PREFIX } from './lib/plugin.js'
+import { createHttpRemote, probeCapabilities, probeChannel, type SessionDeleteRemote } from './api/remote.js'
+import { TrashPanelIcon, TrashPanel } from './features/trash/index.js'
+import { installClientScene, type ConfigForms, type ClientScene } from './scene.js'
+import { installPointerModality, installStyles } from './ui/styles.js'
+
+export const name = 'dsh-session-delete/client'
+
+/** 只列**宿主公开面保证存在**的成员（`slots` 是冻结平台模块表里的静态键）。取数通道、`locale`、
+ *  `contextMenus` 都不在这里：它们走 `ctx.get` 可选读，写进 `inject` 等于这一代缺它就不激活
+ *  ⇒ 宿主进程死。contextMenus 迟到时用 ctx.inject 等待。 */
+export const inject = ['slots']
+
+/** 会话行首 16px 格（无状态点时归第三方装饰）；批量移入回收站的主勾选框落这里，多选模式内可见。 */
+const LEADING_SLOT = 'sidebar.session.row.leading'
+/** 会话行尾的悬停按钮排（宿主自己的归档(100)/置顶(200) 也在这排）；状态点/归档行的兜底勾选落这里。 */
+const ROW_ACTION_SLOT = 'sidebar.workspaces.session.row.action'
+const OVERLAY_SLOT = 'shell.overlay'
+const PANEL_SLOT = 'sidebar.panellist'
+const MAIN_SLOT = 'main'
+
+/** 面板 id 与 `main` 的 key 同字：官方按 list id 去 `main` 里寻址同 id 的占用者。 */
+const PANEL_ID = `${PLUGIN_ID}.trash`
+
+/* ── 勾选框座位的适配：槽位投影 → 组件 props ─── */
+/** 多选模式行首勾选框的宿主：槽位只投 `sessionId`，标题从 root hook 的 `byId[id].title` 读。 */
+function PickLeadingRow({ sessionId, useSessions, t }: { sessionId: string; useSessions?: UseSessions; t: Translate }) {
+  const select = typeof useSessions === 'function' ? useSessions : NEVER_SESSIONS
+  // 与宿主 `sessionTitle()` 同一口径（trim 后空串兜底），免得勾选清单与撤销提示的标题不一样。
+  const title = select((state) => state?.byId?.[sessionId]?.title?.trim() ?? '')
+  const live = useSessionLive(useSessions, sessionId)
+  return <BatchPickCheckbox sessionId={sessionId} title={title} live={live} t={t} />
+}
+
+/** 行尾兜底勾选开关的宿主：投影与菜单行同款（`sessionId` / `displayTitle`），`live` 自己从 root hook 读。 */
+function PickRow({
+  sessionId,
+  displayTitle,
+  useSessions,
+  t,
+}: {
+  sessionId: string
+  displayTitle: string
+  useSessions?: UseSessions
+  t: Translate
+}) {
+  const live = useSessionLive(useSessions, sessionId)
+  return <BatchPickButton sessionId={sessionId} title={displayTitle} live={live} t={t} />
+}
+
+/** 每种注入面允许的组件 Props：组件放错组会在编译期报错；宿主额外派发的字段只窄镜像、不拥有。 */
+type TComponent = ComponentType<ComponentProps<typeof PickLeadingRow>> | ComponentType<ComponentProps<typeof PickRow>>
+type DepsComponent = ComponentType<ComponentProps<typeof DeleteActionHost>>
+type DepsTComponent =
+  | ComponentType<ComponentProps<typeof UndoToast>>
+  | ComponentType<ComponentProps<typeof BatchBar>>
+  | ComponentType<ComponentProps<typeof TrashPanel>>
+  | ComponentType<ComponentProps<typeof TrashPanelIcon>>
+
+interface SlotContributionBase {
+  readonly slot: string
+  /** 注册元数据；`inject` 由循环按 payload 现造，表里不写。 */
+  readonly spec: Omit<SlotRegistration, 'inject'>
+}
+
+/** 这几行只吃这几种注入面；多一种就加一格，不在注册循环里现拼。 */
+type SlotContribution =
+  | (SlotContributionBase & { readonly payload: 't'; readonly component: TComponent })
+  | (SlotContributionBase & { readonly payload: 'deps'; readonly component: DepsComponent })
+  | (SlotContributionBase & { readonly payload: 'deps+t'; readonly component: DepsTComponent })
+
+/** 表本身就是注册顺序（测试里的 `injected` 数组也按它）。 */
+function contributions(t: Translate): readonly SlotContribution[] {
+  return [
+    {
+      slot: LEADING_SLOT,
+      spec: { name: LEADING_SLOT, id: `${PLUGIN_ID}.batch-pick-leading`, order: 300 },
+      payload: 't',
+      component: PickLeadingRow,
+    },
+    {
+      slot: ROW_ACTION_SLOT,
+      spec: { name: ROW_ACTION_SLOT, id: `${PLUGIN_ID}.batch-pick`, order: 300 },
+      payload: 't',
+      component: PickRow,
+    },
+    // 撤销提示的常驻宿主
+    {
+      slot: OVERLAY_SLOT,
+      spec: { name: OVERLAY_SLOT, id: `${PLUGIN_ID}.undo-toast` },
+      payload: 'deps+t',
+      component: UndoToast,
+    },
+    // 菜单动作脱离菜单子树的生命周期；宿主不画界面，只执行移入回收站并发布结果。
+    {
+      slot: OVERLAY_SLOT,
+      spec: { name: OVERLAY_SLOT, id: `${PLUGIN_ID}.delete-action` },
+      payload: 'deps',
+      component: DeleteActionHost,
+    },
+    {
+      slot: OVERLAY_SLOT,
+      spec: { name: OVERLAY_SLOT, id: `${PLUGIN_ID}.batch-bar` },
+      payload: 'deps+t',
+      component: BatchBar,
+    },
+    // 面板行：名字给宿主（`.panelTitle` 与折叠 tooltip），我们出 glyph + 拖放投放目标（`trash-entry.tsx`）；
+    // 名字走 thunk（宿主每次重读时求值、语言变化时重读）。
+    {
+      slot: PANEL_SLOT,
+      spec: { name: PANEL_SLOT, id: PANEL_ID, order: 900, label: () => t('trash.title') },
+      payload: 'deps+t',
+      component: TrashPanelIcon,
+    },
+    // 中央面板：同字 key；清单本体（自带页面骨架与滚动）。
+    { slot: MAIN_SLOT, spec: { name: MAIN_SLOT, key: PANEL_ID }, payload: 'deps+t', component: TrashPanel },
+  ]
+}
+
+interface Shortcuts {
+  register(command: {
+    id: string
+    label(): string
+    aliases: string[]
+    defaults: Record<string, never>
+    regions: string[]
+    modals: string[]
+    resolve(context: { region: string; modal: string | null }): { status: 'pass' } | { status: 'handled'; run(): void }
+  }): () => void
+  catalog: {
+    getSnapshot(): readonly {
+      id: string
+      keys: readonly string[]
+      aria: string | undefined
+      conflicts: readonly string[]
+      issue: unknown
+    }[]
+    subscribe(listener: () => void): () => void
+  }
+}
+
+/** 宿主桌面端已用 Mod+K 搜索会话。这里只注册命令，面板挂载时提供目标。
+ *  注册服务缺席时保留手动入口。监听 window 会绕过宿主改绑，还可能拦截 Web 端的组合键。 */
+function installSearchShortcut(client: ClientContextLike, scene: ClientScene, t: Translate): void {
+  const id = PLUGIN_KEY_PREFIX + '.focusSearch'
+  const install = (ctx: ClientContextLike, service: Partial<Shortcuts>): void => {
+    ctx.effect?.(() => {
+      const { catalog } = service
+      if (typeof service.register !== 'function' || !catalog) return () => {}
+      const unregister = service.register({
+        id,
+        label: () => t('search.focus'),
+        aliases: ['trash search', 'archive search'],
+        defaults: {},
+        regions: ['page', 'editable'],
+        modals: [],
+        resolve({ region, modal }) {
+          if (modal !== null || region === 'terminal') return { status: 'pass' }
+          const run = scene.searchTarget.get()?.()
+          return run ? { status: 'handled', run } : { status: 'pass' }
+        },
+      })
+      const sync = () => {
+        const row = catalog.getSnapshot().find((entry) => entry.id === id)
+        scene.searchBinding.set(row && row.keys.length && row.issue === null && !row.conflicts.length ? row : null)
+      }
+      try {
+        sync()
+        const unsubscribe = catalog.subscribe(sync)
+        return () => {
+          unsubscribe()
+          unregister()
+          scene.searchBinding.reset()
+        }
+      } catch (error) {
+        unregister()
+        scene.searchBinding.reset()
+        throw error
+      }
+    }, 'session-delete: search shortcut')
+  }
+  function connect(ctx: ClientContextLike, wait: boolean): void {
+    try {
+      const service = ctx.get?.('shortcuts') as Partial<Shortcuts> | undefined
+      if (service) install(ctx, service)
+      else if (wait) ctx.inject?.(['shortcuts'], (child) => connect(child, false))
+    } catch (error) {
+      console.warn('[dsh-session-delete] 检索快捷键不可用', error)
+    }
+  }
+  connect(client, true)
+}
+
+/** 一个循环登记整张表；payload 的两种形状在这里收口，调用点不再各写一段 inject。 */
+function registerContributions(
+  client: ClientContextLike,
+  deps: SessionDeleteRemote,
+  t: Translate,
+  scene: ClientScene,
+): void {
+  for (const row of contributions(t)) {
+    const inject =
+      row.payload === 'deps+t' ? () => ({ deps, t }) : row.payload === 'deps' ? () => ({ deps }) : () => ({ t })
+    // 每条贡献各自一颗错误边界：一条渲染崩了只收起它自己那一块（宿主那一格不许被连坐成空白）。
+    // Props 形状由宿主按座位派发、彼此不同，边界这一层只关心"包住它"，所以擦成 `never` 面再包；
+    // 场景实例随贡献进子树：宿主各槽位是独立 React 树，跨槽位共享靠同一个实例（不是树）。
+    const guard = withErrorBoundary(row.component as ComponentType<never>, t('common.renderFailed'), scene)
+    client.slots.inject(row.slot, () => client.slots.register({ ...row.spec, inject }, guard))
+  }
+}
+
+/**
+ * **探测 → 注册**：探测不过（打不通 / 非信封 / 401·403 / 失败信封）⇒ **早返回**，一个槽位贡献都不注册——
+ * 半吊子 UI 比没有 UI 更糟（`ARCHITECTURE.md` §3）。探测过才注册；支持面是 web UI 与桌面端（ADR-0033）。
+ * 面板行与 `main` 是**一对座位**、成不了原子事务：漏一半的代价是宿主那句响亮的抛错，不是静默降级。
+ */
+async function activate(client: ClientContextLike): Promise<void> {
+  // 跨槽位现场收在一份场景里：注册面装入进程（已装入则沿用：HMR 不丢现场；未装才现造），再由各贡献的
+  // Provider 带给组件（宿主槽位之间没有共同父级，共享靠实例本身）。
+  const scene = installClientScene()
+  bindMainView(client)
+  // 探测是一次往返（有 5s 上限，但这道守卫不拿它当卸载信号）；期间宿主可能已经卸载本条目（HMR / 销毁）。
+  // 卸载标记必须抢在探测之前登记，回来先看它——续拍再注册就是把贡献写进一个已销毁的注册表。
+  let disposed = false
+  if (typeof client.effect === 'function') {
+    client.effect(
+      () => () => {
+        disposed = true
+      },
+      'session-delete: activation',
+    )
+  }
+  const deps = createHttpRemote()
+  if (!(await probeChannel(deps))) return
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- `disposed` 由卸载闭包写成 true，TS 看不见闭包写入；删了会让探测回来的续拍注册进已销毁的注册表。
+  if (disposed) return
+  // 可选能力探测（不阻塞注册的成败）：拿到 `warm:false` 时维护档直接隐藏补暖入口；拿不到按未知保留既有 UI。
+  scene.capabilities.setWarm(await probeCapabilities(deps))
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- 同上一行：`disposed` 的闭包写入 TS 看不见。
+  if (disposed) return
+  // 样式与指针模态归这次激活的 effect：条目卸载 / HMR 换代时由清理函数摘掉；探测不过时不装（没有 UI 要它，也不留全局监听）。
+  if (typeof client.effect === 'function') {
+    client.effect(() => installStyles(), 'session-delete: styles')
+    try {
+      client.effect(() => installPointerModality(), 'session-delete: pointer modality')
+    } catch {
+      // 监听器是优化，不是入口的前置条件。
+    }
+  } else {
+    installStyles()
+  }
+  // 文案：宿主 locale 服务在就注册字典并绑命名空间，不在就降级到内置 zh（见 `copy.ts` 头注）。
+  const t = createTranslate(client)
+  // 失败文案与界面文案用同一个 `t`：错误句也要跟着宿主语言走（见 `lib/failure.ts` 头注）。
+  installFailureTranslator(t)
+
+  installSessionMenus(client, t)
+  // 归档旁路观察：可选服务 `workspaces`（窄镜像、缺席安静降级）——归档档实时反映宿主侧变化，不轮询。
+  // `effect` 与 activation 守卫同一判据：老宿主没有这一格时不许把注册后面的一整串打掉。
+  if (typeof client.effect === 'function') {
+    client.effect(() => installArchiveHostWatch(client), 'session-delete: archive host watch')
+  }
+  registerContributions(client, deps, t, scene)
+  // 仅交接服务。进入可调项或权限页时才取表单，缺席时保留文件配置指引。
+  scene.settings.reset()
+  client.inject?.(['configForms'], (child) => {
+    const forms = child.get?.('configForms') as ConfigForms | undefined
+    if (typeof forms?.get !== 'function' || typeof forms.describe !== 'function') return
+    scene.settings.set(forms)
+    child.effect?.(
+      () => () => scene.settings.update((current) => (current === forms ? null : current)),
+      'session-delete: settings',
+    )
+  })
+  installSearchShortcut(client, scene, t)
+}
+
+/** 入口：**同步返回、绝不抛**。注册挂在探测的续拍上：前端启动自检只看 entry 声明的 `inject` 服务齐不齐，
+ *  且槽位注册是注册表的一次 mutation、渲染层按微任务批量订阅，晚一拍注册照常上屏。 */
+export function apply(ctx: unknown): void {
+  const client = ctx as ClientContextLike
+  void activate(client).catch((error: unknown) => {
+    console.warn('[dsh-session-delete] 入口未注册（取数通道不可用）:', error)
+  })
+}

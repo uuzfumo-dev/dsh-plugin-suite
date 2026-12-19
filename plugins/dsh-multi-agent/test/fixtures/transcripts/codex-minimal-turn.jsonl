@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"thr-demo-1","turn":{"id":"turn-demo-1"}}}
+{"jsonrpc":"2.0","method":"item/reasoning/summaryTextDelta","params":{"threadId":"thr-demo-1","turnId":"turn-demo-1","itemId":"rs-1","delta":"Inspecting repo status."}}
+{"jsonrpc":"2.0","method":"item/started","params":{"threadId":"thr-demo-1","turnId":"turn-demo-1","item":{"id":"cmd-1","type":"commandExecution","command":["git","status","-s"],"cwd":"/home/dev/demo-project","status":"inProgress"}}}
+{"jsonrpc":"2.0","method":"item/commandExecution/outputDelta","params":{"threadId":"thr-demo-1","turnId":"turn-demo-1","itemId":"cmd-1","delta":" M README.md\n"}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-demo-1","turnId":"turn-demo-1","item":{"id":"cmd-1","type":"commandExecution","command":["git","status","-s"],"cwd":"/home/dev/demo-project","status":"completed","exitCode":0,"aggregatedOutput":" M README.md\n"}}}
+{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"threadId":"thr-demo-1","turnId":"turn-demo-1","itemId":"msg-1","delta":"Working tree has 1 modified file."}}
+{"jsonrpc":"2.0","method":"thread/tokenUsage/updated","params":{"threadId":"thr-demo-1","tokenUsage":{"modelContextWindow":400000,"last":{"inputTokens":8000,"cachedInputTokens":3000,"outputTokens":120,"reasoningOutputTokens":40,"totalTokens":8120}}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-demo-1","turn":{"id":"turn-demo-1","status":"completed"}}}

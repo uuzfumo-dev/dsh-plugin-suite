@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-pdf-snip
+      name: dsh-pdf-snip
+      config: {}

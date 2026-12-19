@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session to Markdown",
+    "description": "Click Download dialogue as Markdown in the session header or enter /md. Reasoning, system prompts and ordinary tool records are omitted. Sensitive text in the dialogue is not automatically redacted."
+  }
+}

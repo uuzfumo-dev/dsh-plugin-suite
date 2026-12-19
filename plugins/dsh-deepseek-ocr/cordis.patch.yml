@@ -1,0 +1,4 @@
+- insert:
+    - id: deepseek-ocr
+      name: dsh-deepseek-ocr
+      config: {}
