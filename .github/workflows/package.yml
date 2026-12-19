@@ -28,6 +28,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      # Same pin as ci.yml: pnpm-managed plugins need it for `install --frozen-lockfile`.
+      - if: hashFiles('plugins/*/pnpm-lock.yaml') != ''
+        run: npm install --global pnpm@11.25.0
       - id: plan
         env:
           PLUGINS: ${{ inputs.plugins }}
