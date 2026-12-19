@@ -227,37 +227,37 @@ export class PluginToolsBridge {
     this._tmToolToModule = new Map(); // toolName -> moduleName
   }
 
-  _getToolsService() {
+  /**
+   * An optional host service by name, or null when the host does not provide
+   * it. None of these services are listed in `inject`, so a strict Cordis
+   * context throws on a direct property read; both lookup paths are guarded
+   * and the bridge degrades to "unavailable" instead of failing its callers.
+   */
+  _optionalService(name) {
     if (!this.ctx) return null;
     if (typeof this.ctx.get === 'function') {
       try {
-        const svc = this.ctx.get('tools');
+        const svc = this.ctx.get(name);
         if (svc) return svc;
       } catch {}
     }
-    return this.ctx.tools || null;
+    try {
+      return this.ctx[name] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  _getToolsService() {
+    return this._optionalService('tools');
   }
 
   _getLoader() {
-    if (!this.ctx) return null;
-    if (typeof this.ctx.get === 'function') {
-      try {
-        const svc = this.ctx.get('loader');
-        if (svc) return svc;
-      } catch {}
-    }
-    return this.ctx.loader || null;
+    return this._optionalService('loader');
   }
 
   _getPluginPackages() {
-    if (!this.ctx) return null;
-    if (typeof this.ctx.get === 'function') {
-      try {
-        const svc = this.ctx.get('pluginPackages');
-        if (svc) return svc;
-      } catch {}
-    }
-    return this.ctx.pluginPackages || null;
+    return this._optionalService('pluginPackages');
   }
 
   _locateCallerOwner(callerCtx) {

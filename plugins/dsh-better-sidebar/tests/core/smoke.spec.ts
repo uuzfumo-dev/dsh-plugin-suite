@@ -301,28 +301,41 @@ describe('host plugin smoke', () => {
   })
 
   it('enriches the log (full hash + refs) and renders commit diffs', async () => {
-    const cwd = process.cwd()
+    // A throwaway repository: the plugin checkout may be a subdirectory of a
+    // larger repository (the plugin suite) whose commits are far too large to diff.
+    const cwd = makeHistoryRepo(3)
     const log = await git.log(cwd)
     const first = log[0]!
     expect(first.hashFull).toMatch(/^[0-9a-f]{40}$/)
     expect(typeof first.refs).toBe('string')
-    const patch = await git.commitDiff(cwd, first.hashFull)
-    expect(patch).toContain('diff --git')
+    try {
+      const patch = await git.commitDiff(cwd, first.hashFull)
+      expect(patch).toContain('diff --git')
+      expect(patch).toContain('content 3')
+    } finally {
+      removeTree(cwd)
+    }
   })
 
   it('pages the log lazily with skip/count', async () => {
-    const cwd = process.cwd()
-    const first = await git.log(cwd, 5, 0)
-    expect(first).toHaveLength(5)
-    const second = await git.log(cwd, 5, 5)
-    expect(second).toHaveLength(5)
-    // The pages are disjoint windows over the same ordered history.
-    expect(first[0]!.hashFull).not.toBe(second[0]!.hashFull)
-    const all = await git.log(cwd, 10, 0)
-    expect(all.slice(0, 5)).toEqual(first)
-    expect(all.slice(5)).toEqual(second)
-    // A skip past the end returns an empty page (the lazy loader's stop sign).
-    expect(await git.log(cwd, 5, 10_000)).toEqual([])
+    // A throwaway repository with a known history: the plugin checkout's own
+    // history is not guaranteed to hold enough commits to page.
+    const cwd = makeHistoryRepo(10)
+    try {
+      const first = await git.log(cwd, 5, 0)
+      expect(first).toHaveLength(5)
+      const second = await git.log(cwd, 5, 5)
+      expect(second).toHaveLength(5)
+      // The pages are disjoint windows over the same ordered history.
+      expect(first[0]!.hashFull).not.toBe(second[0]!.hashFull)
+      const all = await git.log(cwd, 10, 0)
+      expect(all.slice(0, 5)).toEqual(first)
+      expect(all.slice(5)).toEqual(second)
+      // A skip past the end returns an empty page (the lazy loader's stop sign).
+      expect(await git.log(cwd, 5, 10_000)).toEqual([])
+    } finally {
+      removeTree(cwd)
+    }
   })
 
   it('lists the repository root level', async () => {
@@ -383,6 +396,24 @@ const makeNestedScratchRepo = (): string => {
 }
 
 /**
+ * A fresh repo on branch `main` with `count` small commits (`commit 1`…),
+ * each adding one file. For history-shaped assertions (paging, diffing) that
+ * must not depend on the plugin checkout's own history.
+ */
+const makeHistoryRepo = (count: number): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-sidebar-git-history-'))
+  gitRun(dir, ['init', '-q'])
+  gitRun(dir, ['config', 'core.autocrlf', 'false'])
+  gitRun(dir, ['checkout', '-q', '-b', 'main'])
+  for (let i = 1; i <= count; i++) {
+    writeFileSync(join(dir, `file-${i}.txt`), `content ${i}\n`)
+    gitRun(dir, ['add', '-A'])
+    gitRun(dir, ['commit', '-q', '-m', `commit ${i}`])
+  }
+  return dir
+}
+
+/**
  * Destructive git operations (discard / revert / cherry-pick) run against a
  * throwaway repository under the OS temp dir — never the plugin repo.
  */
@@ -397,6 +428,12 @@ describe('git destructive operations (scratch repository)', () => {
     // assertions below. The destructive-op behavior under test is orthogonal
     // to the machine's eol policy.
     gitRun(dir, ['config', 'core.autocrlf', 'false'])
+    // The plugin's own revert / cherry-pick create commits WITHOUT the
+    // fixture's GIT_* identity environment, so a bare CI runner (no global
+    // user.name/email) would fail with "Committer identity unknown". The
+    // identity lives in this throwaway repository's config only.
+    gitRun(dir, ['config', 'user.name', FIXTURE_IDENTITY.GIT_COMMITTER_NAME])
+    gitRun(dir, ['config', 'user.email', FIXTURE_IDENTITY.GIT_COMMITTER_EMAIL])
     gitRun(dir, ['checkout', '-q', '-b', 'main'])
     writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n')
     gitRun(dir, ['add', '-A'])
@@ -1077,16 +1114,26 @@ describe('session cwd resolution over the API route', () => {
   })
 
   it('fs.read resolves paths from an explicitly selected repository', async () => {
-    const route = mount({
-      sessions: {
-        get: () => ({ header: { cwd: join(process.cwd(), 'src') } }),
-      },
-    })
-    const result = await invoke(route, 'fs.read', { sessionId: 's-sub', repoRoot: process.cwd(), path: 'src/host/git/git.ts' })
-    expect(result.ok).toBe(true)
-    const value = result as unknown as { ok: boolean; value?: { kind: string; content: string } }
-    expect(value.value?.kind).toBe('text')
-    expect(value.value?.content).toContain('runGit')
+    // A throwaway repository: the plugin checkout may be a subdirectory of a
+    // larger repository (the plugin suite), i.e. not a selectable repository root.
+    const root = mkdtempSync(join(tmpdir(), 'dsh-sidebar-fs-read-'))
+    try {
+      gitRun(root, ['init', '-q'])
+      mkdirSync(join(root, 'src', 'host', 'git'), { recursive: true })
+      writeFileSync(join(root, 'src', 'host', 'git', 'git.ts'), 'export const runGit = 1\n')
+      const route = mount({
+        sessions: {
+          get: () => ({ header: { cwd: join(root, 'src') } }),
+        },
+      })
+      const result = await invoke(route, 'fs.read', { sessionId: 's-sub', repoRoot: root, path: 'src/host/git/git.ts' })
+      expect(result.ok).toBe(true)
+      const value = result as unknown as { ok: boolean; value?: { kind: string; content: string } }
+      expect(value.value?.kind).toBe('text')
+      expect(value.value?.content).toContain('runGit')
+    } finally {
+      removeTree(root)
+    }
   })
 
   it('reads an explicitly addressed file outside a nested session workspace', async () => {

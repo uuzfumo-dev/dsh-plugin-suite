@@ -49,7 +49,8 @@ export async function run({ test, tmpRoot, REPO_ROOT, checkRepositoryPrivacy, mo
       const { state } = await (await plugin.request('state')).json();
       assert.equal(state.version, manifest.version);
       assert.ok(messages.some((message) => message.includes(`v${manifest.version} mounted`)));
-      assert.deepEqual(state.capabilities, { subagents: false, schedule: false, jobs: true });
+      // No tools registry service in this context: the plugin-tools bridge is unsupported.
+      assert.deepEqual(state.capabilities, { subagents: false, schedule: false, jobs: true, pluginTools: false });
       assert.deepEqual(state.automation, { enabled: false });
     } finally {
       await plugin.cleanup();

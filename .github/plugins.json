@@ -1,13 +1,19 @@
 {
   "release": [
     "dsh-bdpan",
+    "dsh-better-sidebar",
+    "dsh-codex-oauth",
     "dsh-deepseek-ocr",
     "dsh-experiment-workbench",
     "dsh-gmail",
+    "dsh-multi-agent",
     "dsh-pdf-snip",
     "dsh-plugin-version-tracker",
     "dsh-self-maintained-plugins",
+    "dsh-session-delete",
+    "dsh-session-md-export",
     "dsh-streaming-latex",
-    "dsh-tool-manager"
+    "dsh-tool-manager",
+    "dsh-whale-widget"
   ]
 }

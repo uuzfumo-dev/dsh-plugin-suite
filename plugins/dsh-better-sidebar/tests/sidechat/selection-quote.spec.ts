@@ -13,9 +13,14 @@
  * instance (`vi.resetModules()` invalidates the top-level static imports).
  */
 import '../browser-globals.ts'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '../../src/shared/context-types.ts'
 import type { QuoteSelection, SidebarQuoteSource } from '../../src/client/sidechat/selection-quote.ts'
+
+// Node ≥ 21 / vitest 4.1.11+ follow the OS locale; pin en-US so the chip's copy is English.
+beforeAll(() => {
+  Object.defineProperty(globalThis.navigator, 'language', { value: 'en-US', configurable: true })
+})
 
 type QuoteModule = typeof import('../../src/client/sidechat/selection-quote.ts')
 

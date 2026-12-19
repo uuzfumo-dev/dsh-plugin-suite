@@ -14,7 +14,7 @@
  * terminal, which is `bottomOnly` and therefore contributes no native tab
  * type. It is the one built-in whose carrier surface is asserted here.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 import { VscCommentDiscussion, VscGitCommit, VscLayers } from 'react-icons/vsc'
 // First import: browser globals before the xterm-carrying builtin graph loads.
@@ -29,6 +29,11 @@ import { registerBuiltins } from '../../src/client/builtins/index.ts'
 import { terminalInstanceOf } from '../../src/client/terminal/terminal-client.ts'
 import { orderGuideEntries } from '../../src/client/native/guide-layout.ts'
 import { zh, en } from '../../src/client/locales/index.ts'
+
+// Node ≥ 21 / vitest 4.1.11+ follow the OS locale; pin en-US so the copy is English.
+beforeAll(() => {
+  Object.defineProperty(globalThis.navigator, 'language', { value: 'en-US', configurable: true })
+})
 
 function setup(): { service: ReturnType<typeof createBetterSidebarService>; store: ReturnType<typeof createSidebarStore>; dispose: () => void } {
   const store = createSidebarStore()

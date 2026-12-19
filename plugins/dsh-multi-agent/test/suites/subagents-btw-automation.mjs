@@ -1835,7 +1835,8 @@ export async function run({ test, tmpRoot, bridgeRpc }) {
     try {
       assert.deepEqual(store.getSubagentsConfig(), { enabled: true });
       assert.deepEqual(store.getAutomationConfig(), { enabled: false });
-      assert.deepEqual(bridge.getCapabilities(), { subagents: true, schedule: true, jobs: true });
+      // No tools registry service in this context: the plugin-tools bridge is unsupported.
+      assert.deepEqual(bridge.getCapabilities(), { subagents: true, schedule: true, jobs: true, pluginTools: false });
       await bridge.ensureListening();
       const token = bridge.issueSessionToken(agent.id);
       const list = async () => (await (await bridgeRpc(bridge, { action: 'tools/list' }, token)).json()).names;
