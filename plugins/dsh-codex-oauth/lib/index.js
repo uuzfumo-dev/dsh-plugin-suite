@@ -12,6 +12,9 @@ export { OPENAI_CODEX_PROVIDER, CodexCredentialStore, authPath, createCodexAdapt
 export function apply(ctx) {
   const credentials = new CodexCredentialStore();
   const adapter = createCodexAdapter(credentials, () => ctx.get?.("attachments"), {
+    onRecovery: (state) => ctx.logger?.warn?.(state.kind === "login"
+      ? "Codex request paused. Sign in again to the same account to resume."
+      : `Codex connection unavailable. Retry ${state.attempt} in ${state.delay / 1000}s.`),
     mapHostPath: (path) => ctx.get?.("fs")?.processPathFromHostPath(path),
     onModelsChanged: () => ctx.emit?.("llm/adapters-updated"),
   });

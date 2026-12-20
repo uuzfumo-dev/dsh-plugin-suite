@@ -1,5 +1,5 @@
 import { LlmAdapter, LlmError, resolveImageAttachmentAccess, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
-import { getCredential } from "./auth.js";
+import { accountBinding, authorizedRequest } from "./recovery.js";
 import { CodexModelCatalog } from "./models.js";
 import { OPENAI_CODEX_PROVIDER, authPath } from "./store.js";
 import { openaiFetch, OPENAI_API, readJSON, responseError } from "./openai-http.js";
@@ -11,6 +11,7 @@ import { CodexQuotaLookup } from "./quota-lookup.js";
 const STREAM_IDLE_TIMEOUT_MS = 300_000;
 export class CodexAdapter extends LlmAdapter {
   #active = new Set();
+  #disposed = false;
   #requestSequence = 0;
   constructor(credentials, resolveAttachments, options = {}) {
     super();
@@ -33,7 +34,11 @@ export class CodexAdapter extends LlmAdapter {
       this.quotas.accountChanged(state);
       this.quotaLookup.reset();
       this.catalog.invalidate();
-      for (const request of this.#active) if (!state.authenticated || request.clientId !== state.clientId) request.controller.abort(new LlmError("ChatGPT account changed or signed out", "ABORTED"));
+      for (const request of this.#active) {
+        if ((!state.authenticated && !state.loginRequired) || request.clientId !== state.clientId) {
+          request.controller.abort(new LlmError("ChatGPT account changed or signed out", "ABORTED"));
+        }
+      }
       options.onModelsChanged?.();
     });
   }
@@ -57,14 +62,40 @@ export class CodexAdapter extends LlmAdapter {
     }
     return queried.available ? queried : this.quotas.snapshot();
   }
+  #begin(binding, parent) {
+    if (this.#disposed) throw new LlmError("Codex adapter disposed", "ABORTED");
+    const controller = new AbortController();
+    const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+    const request = { controller, clientId: binding.clientId };
+    this.#active.add(request);
+    return {
+      controller, signal, recover: true,
+      onRecovery: (state) => {
+        request.state = state;
+        if (state) this.options.onRecovery?.(state);
+      },
+      finish: () => {
+        this.#active.delete(request);
+        controller.abort(new LlmError("OpenAI request finished", "ABORTED"));
+      },
+    };
+  }
+  recoveryStatus() {
+    const states = Array.from(this.#active, (request) => request.state).filter(Boolean);
+    return states.find((state) => state.kind === "login") ?? states[0];
+  }
   async prepareCall(provider, model, signal) {
+    this.assertProvider(provider);
     this.selectedProvider = provider;
-    const initial = await this.credentials.readDocument();
-    const info = await this.resolveModel(provider, model, signal);
-    const document = await this.credentials.readDocument();
-    if (document?.activeClientId !== initial?.activeClientId || (document?.generation ?? 0) !== (initial?.generation ?? 0)) throw new LlmError("The selected ChatGPT account changed during call preparation", "AUTH");
-    const binding = { clientId: document?.activeClientId, generation: document?.generation ?? 0, model, info };
-    return { model: info, stream: (options) => this.streamPrepared(options, binding) };
+    const binding = accountBinding(await this.credentials.readDocument());
+    const request = this.#begin(binding, signal);
+    try {
+      const info = await this.catalog.resolve(model, request.signal, { binding, request });
+      request.signal.throwIfAborted();
+      return { model: info, stream: (options) => this.streamPrepared(options, { ...binding, model, info }) };
+    } finally {
+      request.finish();
+    }
   }
   async *stream(options) {
     const prepared = await this.prepareCall(options.provider, options.model, options.signal);
@@ -73,20 +104,16 @@ export class CodexAdapter extends LlmAdapter {
   async *streamPrepared(options, binding) {
     this.assertProvider(options.provider);
     if (options.model !== binding.model) throw new LlmError("Prepared Codex model does not match the request", "INVALID_REQUEST");
-    const controller = new AbortController();
-    const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), controller.signal]);
+    const request = this.#begin(binding, options.signal);
+    const { controller, signal } = request;
     let watchdog;
     const activity = () => {
       clearTimeout(watchdog);
       watchdog = setTimeout(() => controller.abort(new LlmError("OpenAI stream idle timeout", "TIMEOUT")), this.options.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS);
       watchdog.unref?.();
     };
-    const request = { controller, clientId: binding.clientId };
-    this.#active.add(request);
     try {
-      const document = await this.credentials.readDocument();
-      if (document?.activeClientId !== binding.clientId || (document?.generation ?? 0) !== binding.generation) throw new LlmError("The selected ChatGPT account changed after call preparation", "AUTH");
-      const credential = await getCredential(this.credentials, { ...this.options, clientId: binding.clientId, signal });
+      signal.throwIfAborted();
       const attachments = this.resolveAttachments?.();
       const resolveAccess = (ref, hostPath) => {
         if (!hostPath) return attachments?.imageHostPath ? resolveImageAttachmentAccess(attachments, (path) => this.options.mapHostPath?.(path), ref) : undefined;
@@ -95,21 +122,28 @@ export class CodexAdapter extends LlmAdapter {
       };
       const { body, names } = await responsesRequest({ ...options, signal }, binding, attachments, resolveAccess);
       signal.throwIfAborted();
-      const current = await this.credentials.readDocument();
-      if (current?.activeClientId !== binding.clientId || (current?.generation ?? 0) !== binding.generation) throw new LlmError("The selected ChatGPT account changed during request preparation", "AUTH");
       // The ChatGPT plan gateway needs stable session headers to reuse its
       // prompt cache, including the summarizer's calls within the same session.
       const sessionHeaders = options.sessionId === undefined ? {} : {
         "session-id": String(options.sessionId), "x-client-request-id": String(options.sessionId),
       };
-      this.quotas.activate(binding);
-      const sequence = ++this.#requestSequence;
+      const payload = JSON.stringify(body);
+      const { response, sequence } = await authorizedRequest(this.credentials, binding, { ...this.options, ...request }, async (credential) => {
+        this.quotas.activate({ clientId: binding.clientId, generation: binding.generation });
+        const sequence = ++this.#requestSequence;
+        activity();
+        try {
+          const response = await openaiFetch(`${OPENAI_API}/responses`, {
+            method: "POST", signal, headers: { authorization: `Bearer ${credential.access}`, "content-type": "application/json", accept: "text/event-stream", ...sessionHeaders }, body: payload,
+          }, this.options.fetch);
+          this.quotas.update(binding, quotaHeaders(response.headers), sequence);
+          if (!response.ok) throw responseError(await readJSON(response), response.status, response.headers, [credential.access]);
+          return { response, sequence };
+        } finally {
+          clearTimeout(watchdog);
+        }
+      });
       activity();
-      const response = await openaiFetch(`${OPENAI_API}/responses`, {
-        method: "POST", signal, headers: { authorization: `Bearer ${credential.access}`, "content-type": "application/json", accept: "text/event-stream", ...sessionHeaders }, body: JSON.stringify(body),
-      }, this.options.fetch);
-      this.quotas.update(binding, quotaHeaders(response.headers), sequence);
-      if (!response.ok) throw responseError(await readJSON(response), response.status, response.headers, [credential.access]);
       // The ChatGPT plan route can omit Content-Type on a valid SSE response.
       const contentType = response.headers.get("content-type");
       if (contentType && !contentType.startsWith("text/event-stream")) throw new LlmError("OpenAI did not return an event stream", "INVALID_RESPONSE");
@@ -126,11 +160,11 @@ export class CodexAdapter extends LlmAdapter {
       throw error;
     } finally {
       clearTimeout(watchdog);
-      this.#active.delete(request);
-      controller.abort(new LlmError("OpenAI request finished", "ABORTED"));
+      request.finish();
     }
   }
   dispose() {
+    this.#disposed = true;
     this.quotaLookup.dispose();
     this.unsubscribe();
     for (const request of this.#active) request.controller.abort(new LlmError("Codex adapter disposed", "ABORTED"));

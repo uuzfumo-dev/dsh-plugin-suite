@@ -68,6 +68,14 @@ Each account retains its issued application registration. Reauthorization reuses
 
 Credentials are stored in `$DSH_HOME/.openai-codex-auth.v2.json`, defaulting to `~/.dsh/.openai-codex-auth.v2.json`. The versioned document keeps a stable host identifier, account registrations and the active selection. Writes are atomic; the directory is owner-only and the file is `0600` on POSIX. A cross-process lock serializes token rotation. Temporary refresh failures preserve credentials; terminal refresh failures clear expired authorization.
 
+### Long-running requests
+
+During model preparation and request startup, connection refusal, DNS failures and unreachable networks trigger waits of 5, 10, 20 and 40 seconds, then 60 seconds until connectivity returns or you cancel. See **Settings → OpenAI Codex** or host logs for status. Manual catalog refreshes stay bounded.
+
+For a recoverable 401, the plugin tries one token refresh when permitted. If authorization is still rejected or refresh authorization has expired, select **Sign in again** or **Continue with ChatGPT** for the original account, or run `dsh-openai-codex login` in the same profile. Keep the task and host running. The request resumes after sign-in. Cancellation, sign-out, account changes, plugin disposal and host restarts end the wait.
+
+The plugin hands ambiguous delivery failures, interrupted streams, permission errors and exhausted quotas back to DSH. It never replays an open stream.
+
 **Upgrade from 0.2:** sign in again using the new authorization flow. Legacy `.openai-codex-auth.json` credentials cannot authorize this inference route; native login does not overwrite them. The separate managed quota login can renew that file. The plugin never imports or changes `~/.pi/agent/auth.json` or `~/.codex/auth.json`.
 
 ## Supported behavior and limits

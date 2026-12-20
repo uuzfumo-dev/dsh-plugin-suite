@@ -115,7 +115,7 @@ export function registerWebAuth(ctx, store, options = {}) {
       }) }),
       web.webServer.register({ kind: "exact", path: AUTH_STATUS_PATH, handler: guarded("GET", async (_req, res) => {
         if (!operation && state.status !== "error") await update();
-        json(res, 200, { ...state, ...(operation && challenge ? { challenge } : {}) });
+        json(res, 200, { ...state, recovery: options.adapter?.recoveryStatus?.(), ...(operation && challenge ? { challenge } : {}) });
       }) }),
       web.webServer.register({ kind: "exact", path: AUTH_LOGIN_PATH, handler: guarded("POST", async (req, res) => {
         start(query(req).get("new_account") === "1");

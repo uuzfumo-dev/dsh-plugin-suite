@@ -159,32 +159,59 @@ export async function getCredential(store, options = {}) {
   const initial = await store.read(OPENAI_CODEX_PROVIDER);
   if (!initial || (options.clientId && initial.clientId !== options.clientId)) throw new LlmError("Sign in to the selected ChatGPT account with dsh-openai-codex login", "AUTH");
   if (!initial.scopes.includes("chatgpt.tokens.use.direct")) throw new LlmError("ChatGPT plan usage was not authorized; sign in again to enable it", "AUTH");
-  const now = nowOf(options);
-  if (initial.expires > now + 60_000 || (initial.expires > now && initial.earliestRefreshAt > now)) return initial;
+  const needsRefresh = (account) => {
+    const now = nowOf(options);
+    if (account.expires > now && account.earliestRefreshAt > now) return false;
+    return account.expires <= now + 60_000 || account.access === options.rejectedAccess;
+  };
+  if (!needsRefresh(initial)) return initial;
   let terminalError;
   const credential = await store.transaction(async (document) => {
     const current = activeRegistration(document);
     if (!current?.access || current.clientId !== initial.clientId) throw new LlmError("The selected ChatGPT account changed", "AUTH");
-    const now = nowOf(options);
-    if (current.expires > now + 60_000 || (current.expires > now && current.earliestRefreshAt > now)) return current;
-    if (!current.refresh) throw new LlmError("ChatGPT sign-in has expired; sign in again", "AUTH");
+    options.signal?.throwIfAborted();
+    if (options.generation !== undefined && (document.generation ?? 0) !== options.generation) {
+      throw new LlmError("ChatGPT account changed before token refresh", "ABORTED");
+    }
+    // Another request may already have rotated the rejected access token.
+    if (!needsRefresh(current)) return current;
+    if (!current.refresh) {
+      terminalError = new LlmError("ChatGPT sign-in has expired; sign in again", "AUTH");
+      terminalError.loginGeneration = document.generation ?? 0;
+      return undefined;
+    }
+    let tokens;
     try {
-      const tokens = await fetchJSON(`${OPENAI_ISSUER}/api/accounts/oauth/token`, {
+      tokens = await fetchJSON(`${OPENAI_ISSUER}/api/accounts/oauth/token`, {
         method: "POST", signal: options.signal,
         body: new URLSearchParams({ grant_type: "refresh_token", client_id: current.clientId, refresh_token: current.refresh, resource: OPENAI_API }),
       }, options.fetch);
-      if (tokens.id_token) await validateIdentity(tokens.id_token, current.clientId, options, undefined, current.subject);
-      const fields = tokenFields(tokens, options, current);
-      delete current.earliestRefreshAt;
-      Object.assign(current, fields, ...(tokens.id_token ? [{ idToken: tokens.id_token }] : []));
-      return current;
     } catch (error) {
-      if (!TERMINAL_REFRESH_ERRORS.has(error.providerCode)) throw error;
+      if (![400, 401].includes(error.failure?.status) || !TERMINAL_REFRESH_ERRORS.has(error.providerCode)) throw error;
       clearTokens(current);
+      current.loginRequired = true;
       document.generation = (document.generation ?? 0) + 1;
       terminalError = new LlmError("ChatGPT sign-in is no longer valid; sign in again", "AUTH");
+      terminalError.loginGeneration = document.generation;
       return undefined;
     }
+    // Rotation has already happened. Never replay a consumed refresh token
+    // because discovery or key retrieval failed during identity validation.
+    if (tokens.id_token) {
+      try { await validateIdentity(tokens.id_token, current.clientId, { ...options, signal: undefined }, undefined, current.subject); }
+      catch (error) {
+        if (error.code === "TRANSPORT" || error.code === "TIMEOUT") {
+          terminalError = new LlmError("Could not verify rotated credentials; sign in again", "AUTH");
+          terminalError.loginGeneration = document.generation ?? 0;
+          return undefined;
+        }
+        throw error;
+      }
+    }
+    const fields = tokenFields(tokens, options, current);
+    delete current.earliestRefreshAt;
+    Object.assign(current, fields, ...(tokens.id_token ? [{ idToken: tokens.id_token }] : []));
+    return current;
   });
   if (terminalError) throw terminalError;
   if (!credential?.scopes.includes("chatgpt.tokens.use.direct")) throw new LlmError("ChatGPT plan usage is no longer authorized", "AUTH");
@@ -195,7 +222,7 @@ export async function logout(store = new CodexCredentialStore(), options = {}) {
   let remoteRevoked = true;
   await store.transaction(async (document) => {
     const registration = activeRegistration(document);
-    if (!registration?.access) return;
+    if (!registration?.access && !registration?.loginRequired) return;
     if (registration.refresh) {
       remoteRevoked = false;
       for (let attempt = 0; attempt < 2; attempt++) {

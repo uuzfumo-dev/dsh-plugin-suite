@@ -1,5 +1,5 @@
 import { LlmError } from "@deepseek-ai/dsh-llm";
-import { getCredential } from "./auth.js";
+import { accountBinding, authorizedRequest } from "./recovery.js";
 import { OPENAI_CODEX_PROVIDER } from "./store.js";
 import { fetchJSON, OPENAI_API } from "./openai-http.js";
 
@@ -27,27 +27,26 @@ export class CodexModelCatalog {
   #cached;
   constructor(credentials, options = {}) { this.credentials = credentials; this.options = options; }
   invalidate() { this.#cached = undefined; }
-  async read({ signal, refresh = false } = {}) {
-    const initial = await this.credentials.readDocument();
+  async read({ signal, refresh = false, binding, request } = {}) {
+    binding ??= accountBinding(await this.credentials.readDocument());
     const selected = await this.credentials.read(OPENAI_CODEX_PROVIDER);
     if (!selected?.scopes.includes("chatgpt.tokens.use.direct")) { this.invalidate(); return undefined; }
-    const credential = await getCredential(this.credentials, { ...this.options, signal, clientId: selected.clientId });
-    const authorized = await this.credentials.readDocument();
-    if (authorized?.activeClientId !== initial?.activeClientId || (authorized?.generation ?? 0) !== (initial?.generation ?? 0)) throw new LlmError("The selected ChatGPT account changed during model discovery", "AUTH");
+    const cached = this.#cached;
     const now = this.options.now?.() ?? Date.now();
-    const generation = initial?.generation ?? 0;
-    if (!refresh && this.#cached?.clientId === credential.clientId && this.#cached.generation === generation && this.#cached.expires > now) return structuredClone(this.#cached);
-    const response = await fetchJSON(`${OPENAI_API}/models`, { headers: { authorization: `Bearer ${credential.access}` }, signal }, this.options.fetch);
+    if (!refresh && cached && cached.clientId === binding.clientId && cached.generation === binding.generation && cached.expires > now) return structuredClone(cached);
+    const response = await authorizedRequest(this.credentials, binding, { ...this.options, ...request, signal, readOnly: true }, (credential) =>
+      fetchJSON(`${OPENAI_API}/models`, { headers: { authorization: `Bearer ${credential.access}` }, signal }, this.options.fetch));
+    const { clientId, generation } = binding;
     if (!Array.isArray(response.models)) throw new LlmError("OpenAI returned an invalid model catalog", "INVALID_RESPONSE");
     const all = response.models.map((entry) => ({ info: modelInfo(entry), visible: entry.visibility === "list" }));
     if (new Set(all.map((entry) => entry.info.id)).size !== all.length) throw new LlmError("OpenAI returned duplicate model catalog entries", "INVALID_RESPONSE");
     const current = await this.credentials.readDocument();
-    if (current?.activeClientId !== initial?.activeClientId || current?.activeClientId !== credential.clientId || (current?.generation ?? 0) !== generation) throw new LlmError("The selected ChatGPT account changed during model discovery", "AUTH");
-    this.#cached = { clientId: credential.clientId, generation, expires: now + CACHE_TTL_MS, all };
+    if (current?.activeClientId !== clientId || (current?.generation ?? 0) !== generation) throw new LlmError("The selected ChatGPT account changed during model discovery", "AUTH");
+    this.#cached = { clientId, generation, expires: (this.options.now?.() ?? Date.now()) + CACHE_TTL_MS, all };
     return structuredClone(this.#cached);
   }
   async list(options) { return (await this.read(options))?.all.filter((entry) => entry.visible).map((entry) => entry.info) ?? []; }
-  async resolve(model, signal) {
-    return (await this.read({ signal }))?.all.find((entry) => entry.info.id === model)?.info ?? { provider: OPENAI_CODEX_PROVIDER, id: model, name: model };
+  async resolve(model, signal, recovery) {
+    return (await this.read({ signal, ...recovery }))?.all.find((entry) => entry.info.id === model)?.info ?? { provider: OPENAI_CODEX_PROVIDER, id: model, name: model };
   }
 }

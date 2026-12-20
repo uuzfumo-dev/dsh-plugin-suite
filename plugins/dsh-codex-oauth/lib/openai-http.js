@@ -51,8 +51,15 @@ export async function openaiFetch(url, options = {}, fetcher = globalThis.fetch)
 
 export async function fetchJSON(url, options = {}, fetcher) {
   const signal = AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(15_000)]);
-  const response = await openaiFetch(url, { ...options, signal }, fetcher);
-  const body = await readJSON(response);
+  let response, body;
+  try {
+    response = await openaiFetch(url, { ...options, signal }, fetcher);
+    body = await readJSON(response);
+  } catch (error) {
+    if (options.signal?.aborted) throw options.signal.reason;
+    if (signal.aborted || error.name === "TimeoutError") throw new LlmError("OpenAI request timed out", "TIMEOUT");
+    throw error;
+  }
   if (!response.ok) {
     const form = options.body instanceof URLSearchParams ? options.body : undefined;
     throw responseError(body, response.status, response.headers, [

@@ -210,6 +210,17 @@ function CodexSettings() {
       h("span", null, label),
       state.status === "loading" ? null : h("button", { type: "button", disabled: busy || quotaSigningIn, onClick: signedIn || signingIn ? signOut : () => signIn() }, signedIn ? "Sign out" : signingIn ? "Cancel sign-in" : "Continue with ChatGPT")
     ),
+    state.recovery?.kind === "login" ? h(
+      "div",
+      { role: "alert" },
+      "Request paused. Sign in again with the same account to resume. ",
+      signedIn ? h("button", { type: "button", disabled: busy || signingIn || quotaSigningIn, onClick: () => signIn() }, "Sign in again") : null
+    ) : null,
+    state.recovery?.kind === "network" ? h(
+      "p",
+      { role: "status" },
+      `Waiting for network. Retry ${state.recovery.attempt} after ${state.recovery.delay / 1e3}s.`
+    ) : null,
     state.accounts?.length ? h(
       "div",
       { style: { display: "flex", gap: 8 } },

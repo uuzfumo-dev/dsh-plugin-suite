@@ -51,7 +51,7 @@ export function activeRegistration(document) {
   return document?.registrations.find((registration) => registration.clientId === document.activeClientId);
 }
 export function clearTokens(registration) {
-  for (const key of ["access", "refresh", "idToken", "expires", "scopes", "earliestRefreshAt"]) delete registration[key];
+  for (const key of ["access", "refresh", "idToken", "expires", "scopes", "earliestRefreshAt", "loginRequired"]) delete registration[key];
 }
 
 export class CodexCredentialStore {
@@ -87,7 +87,7 @@ export class CodexCredentialStore {
         await writeFileAtomic(this.filename, `${JSON.stringify(document, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });
         const registration = activeRegistration(document);
         for (const listener of this.#listeners) {
-          try { listener({ clientId: document.activeClientId, authenticated: !!registration?.access }); } catch { /* Observers cannot undo a saved credential. */ }
+          try { listener({ clientId: document.activeClientId, authenticated: !!registration?.access, loginRequired: !!registration?.loginRequired }); } catch { /* Observers cannot undo a saved credential. */ }
         }
       }
       return structuredClone(result);

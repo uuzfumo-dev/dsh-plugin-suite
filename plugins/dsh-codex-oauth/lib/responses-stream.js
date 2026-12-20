@@ -21,7 +21,10 @@ export async function* readSSE(body, signal, activity = () => {}) {
   try {
     while (true) {
       signal?.throwIfAborted();
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((cause) => {
+        signal?.throwIfAborted();
+        throw new LlmError("OpenAI response stream disconnected", "TRANSPORT", { cause });
+      });
       signal?.throwIfAborted();
       if (done) { buffer += decoder.decode(); break; }
       activity();
